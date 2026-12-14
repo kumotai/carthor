@@ -1,4 +1,15 @@
-# CARTHOR DS 0.134
+# CARTHOR DS for AYN Thor
+
+CARTHOR is an Android app that reads physical DS cartridges on the AYN Thor using a Neo SMS4 USB cartridge reader. Use it to back up your DS games and saves, play your backups in melonDS, or write a save back to a supported cartridge.
+
+## How to read DS cartridges on an AYN Thor
+
+1. Download the APK from the [latest CARTHOR release](https://github.com/kumotai/carthor/releases/latest) and install it on your Thor.
+2. Insert your DS cartridge into the Neo SMS4. Connect the reader to the Thor with a USB data cable or adapter, then grant CARTHOR USB access if prompted.
+3. Tap **Set up library** and choose or create a `CARTHOR` folder in **Documents**. The cartridge name should appear at the top once the reader detects it.
+4. Tap **Back up DS game + save** to copy both to the Thor. For gameplay, install melonDS and tap **Play DS cartridge**. CARTHOR uses the existing game backup or makes one if needed, then launches it in melonDS.
+
+With the library in Documents, game backups (`.nds`) go to `Documents/CARTHOR/DS/Games` and timestamped save backups (`.sav`) go to `Documents/CARTHOR/DS/Saves`. Use **Back up DS save** to copy just the save, or **Write DS save to cart** to transfer a compatible save back to a supported cartridge.
 
 CARTHOR-0.134.apk is the signed release build. It includes the application license and bundled third-party notices.
 
