@@ -1,0 +1,20 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.kouzex.carthorsmoke">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
+    <application android:label="CARTHOR UI smoke test" />
+    <instrumentation
+        android:name="com.kouzex.thorsms4.DsSaveWriteProbe"
+        android:targetPackage="com.kouzex.thorsms4" />
+    <instrumentation
+        android:name="com.kouzex.thorsms4.DsReadProbe"
+        android:targetPackage="com.kouzex.thorsms4" />
+    <instrumentation
+        android:name=".NativeSmoke"
+        android:targetPackage="com.kouzex.thorsms4" />
+    <instrumentation
+        android:name="com.kouzex.thorsms4.Card1RestoreProbe"
+        android:targetPackage="com.kouzex.thorsms4" />
+    <instrumentation
+        android:name="com.kouzex.thorsms4.NandArchiveProbe"
+        android:targetPackage="com.kouzex.thorsms4" />
+</manifest>

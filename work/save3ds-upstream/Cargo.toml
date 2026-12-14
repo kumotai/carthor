@@ -1,0 +1,6 @@
+[workspace]
+
+members = [
+    "libsave3ds",
+    "save3ds_fuse",
+]

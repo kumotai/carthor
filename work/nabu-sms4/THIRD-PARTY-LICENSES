@@ -1,0 +1,166 @@
+This project includes code derived from or inspired by the following
+open-source projects. Their original license texts are reproduced below.
+
+================================================================================
+
+INL-retro-progdump
+https://gitlab.com/InfiniteNesLives/INL-retro-progdump
+
+INL Retro Programmer protocol opcodes, dictionary constants, and the
+double-buffered dump engine in src/lib/drivers/inl/ were derived from the
+INL-retro-progdump firmware shared headers and Lua host scripts. The NES
+mapper bank-switching sequences in src/lib/systems/nes/mappers/ were
+informed by the same Lua host scripts.
+
+License: GNU General Public License v3.0
+Copyright (C) 2018 Paul Molloy
+
+See LICENSE in this repository (same license applies to nabu as a whole).
+
+================================================================================
+
+famicom-dumper-client
+https://github.com/ClusterM/famicom-dumper-client
+
+The Mapper 268 (CoolBoy / Mindkids) GNROM-mode dump register sequence in
+src/lib/systems/nes/mappers/coolboy.ts was derived from the reference
+implementations in FamicomDumper/mappers/AA6023Sub0.cs and AA6023Sub1.cs.
+The ClusterM Famicom Dumper/Writer serial frame format, CRC-8, command
+set, and version handshake in src/lib/drivers/clusterm/ were ported from
+FamicomDumperConnection/SerialClient.cs and FamicomDumperLocal.cs.
+
+License: GNU General Public License v3.0
+
+See LICENSE in this repository (same license applies to nabu as a whole).
+
+================================================================================
+
+FlashGBX
+https://github.com/lesserkuma/FlashGBX
+
+GBxCart RW command opcodes and device protocol sequences in
+src/lib/drivers/gbxcart/ were ported from FlashGBX's LK_Device.py.
+
+License: GNU General Public License v3.0 only (GPL-3.0-only)
+
+See LICENSE in this repository — the full GPL-3.0 text reproduced
+there applies to this component as well.
+
+================================================================================
+
+amiigo
+https://github.com/malc0mn/amiigo
+
+PowerSaves HID command protocol and authentication sequence in
+src/lib/drivers/powersave/ were reverse-engineered from the amiigo
+Go implementation.
+
+License: MIT
+
+Copyright (c) 2021 malc0mn
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+
+powerslaves
+https://github.com/kitlith/powerslaves
+
+PowerSaves 3DS HID protocol (packet framing, opcodes, mode-switch sequence,
+SPI/NTR passthrough) in src/lib/drivers/powersave-3ds/ was ported from the
+powerslaves C library.
+
+License: MIT
+
+Copyright (c) 2017 kitlith
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+
+ps3mca-ps1
+https://github.com/paolo-caroni/ps3mca-ps1
+
+PS3 Memory Card Adaptor protocol (command framing, opcodes, PS1 frame
+read/response layout) in src/lib/drivers/ps3-mca/ was ported from the
+paolo-caroni ps3mca-ps1 libusb driver.
+
+License: GNU General Public License v3.0
+
+See LICENSE in this repository (same license applies to nabu as a whole).
+
+================================================================================
+
+ndstool (devkitPro)
+https://github.com/devkitPro/ndstool
+
+NDS maker-code → publisher name lookup table in
+src/lib/systems/nds/nds-maker-codes.ts was derived from ndstool's
+ndscodes.cpp.
+
+License: GNU General Public License v3.0 only (GPL-3.0-only)
+
+See LICENSE in this repository — the full GPL-3.0 text reproduced
+there applies to this component as well.
+
+================================================================================
+
+AmiiboAPI
+https://github.com/N3evin/AmiiboAPI
+
+Amiibo character name database fetched at runtime by
+src/lib/systems/amiibo/amiibo-db.ts.
+
+License: MIT
+
+Copyright (c) 2017 Nevin Vu
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.kouzex.thortest"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/><application android:label="Thor save provider test"/><instrumentation android:name=".Probe" android:targetPackage="com.kouzex.thorsms4"/><instrumentation android:name=".RomReadProbe" android:targetPackage="com.kouzex.thorsms4"/><instrumentation android:name=".ExportBusRead" android:targetPackage="com.kouzex.thorsms4"/><instrumentation android:name=".AssembleBusRead" android:targetPackage="com.kouzex.thorsms4"/><instrumentation android:name="com.kouzex.thorsms4.RecoveryProbe" android:targetPackage="com.kouzex.thorsms4"/><instrumentation android:name=".SaveRoundTrip" android:targetPackage="com.kouzex.thorsms4"/></manifest>
+
+
+
