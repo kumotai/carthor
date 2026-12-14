@@ -4,7 +4,7 @@ CARTHOR is an Android app that reads physical DS cartridges on the AYN Thor usin
 
 ## How to read DS cartridges on an AYN Thor
 
-**Required hardware:** A Neo SMS4 USB cartridge reader and a USB data cable or adapter to connect it to your AYN Thor.
+**Required hardware:** A Neo SMS4 USB cartridge reader and a USB-C to A cable or adapter to connect it to your AYN Thor.
 
 The Neo SMS4 USB Cartridge adapter can be found on aliexpress.
 
