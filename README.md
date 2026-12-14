@@ -4,6 +4,12 @@ CARTHOR is an Android app that reads physical DS cartridges on the AYN Thor usin
 
 ## How to read DS cartridges on an AYN Thor
 
+**Required hardware:** A Neo SMS4 USB cartridge reader and a USB data cable or adapter to connect it to your AYN Thor.
+
+![Yellow Neo SMS4 USB cartridge reader with its DS cartridge slot visible](https://i0.wp.com/www.neoflash.com/download/SMS/SMS4_01.JPG?zoom=1.5&resize=600%2C386)
+
+[Product photo from NeoFlash](https://www.neoflash.com/go/index.php/2010/12/06/neo-sms4-in-stock-now/)
+
 1. Download the APK from the [latest CARTHOR release](https://github.com/kumotai/carthor/releases/latest) and install it on your Thor.
 2. Insert your DS cartridge into the Neo SMS4. Connect the reader to the Thor with a USB data cable or adapter, then grant CARTHOR USB access if prompted.
 3. Tap **Set up library** and choose or create a `CARTHOR` folder in **Documents**. The cartridge name should appear at the top once the reader detects it.
