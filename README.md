@@ -25,7 +25,7 @@ The signed `CARTHOR-0.141.apk` release includes the application license and bund
 
 **Required hardware for GB, GBC, and GBA:** A GeekSimon GBFlash USB cartridge reader and a USB-C data cable.
 
-![GeekSimon GBFlash USB cartridge reader](https://geekte.ch/cdn/shop/files/PXL_20260115_201106245-1.webp?v=1770245176&width=900)
+![GeekSimon GBFlash USB cartridge reader](https://geekte.ch/cdn/shop/files/PXL_20260115_201106245-1.webp?v=1770245176&width=360)
 
 *Product photo by Geek Tech.*
 
