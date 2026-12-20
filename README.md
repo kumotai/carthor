@@ -1,4 +1,4 @@
-# CARTHOR DS for AYN Thor
+# CARTHOR for AYN Thor
 
 CARTHOR is a native Android app for reading physical cartridges on the AYN Thor. Use a Neo SMS4 to back up DS games and saves, play them in melonDS, and work with saves on supported 3DS cartridges. Use a GeekSimon GBFlash to back up GB, GBC, and GBA games and saves, play them through RetroArch, or write a compatible save back to the cartridge.
 
@@ -8,7 +8,7 @@ CARTHOR is a native Android app for reading physical cartridges on the AYN Thor.
 
 The Neo SMS4 USB Cartridge adapter can be found on aliexpress.
 
-![Yellow Neo SMS4 USB cartridge reader with its DS cartridge slot visible](https://i0.wp.com/www.neoflash.com/download/SMS/SMS4_01.JPG?zoom=1.5&resize=600%2C386)
+![Yellow Neo SMS4 USB cartridge reader with its DS cartridge slot visible](https://i0.wp.com/www.neoflash.com/download/SMS/SMS4_01.JPG?resize=360%2C232)
 
 *Product photo by NeoFlash.*
 
@@ -24,6 +24,8 @@ The signed `CARTHOR-0.141.apk` release includes the application license and bund
 ## How to read GB, GBC, and GBA cartridges on an AYN Thor
 
 **Required hardware for GB, GBC, and GBA:** A GeekSimon GBFlash USB cartridge reader and a USB-C data cable.
+
+The GeekSimon GBFlash USB cartridge reader can be found on aliexpress.
 
 ![GeekSimon GBFlash USB cartridge reader](https://geekte.ch/cdn/shop/files/PXL_20260115_201106245-1.webp?v=1770245176&width=360)
 
