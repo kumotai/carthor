@@ -11,6 +11,9 @@ try {
         Copy-Item -LiteralPath "work/thor-apk/assets/$name" -Destination $nativeAssets.FullName -Force
     }
     Copy-Item -LiteralPath 'work/nabu-sms4/src/lib/drivers/sms4/eeprom-capacities.json' -Destination $nativeAssets.FullName -Force
+    foreach($name in 'gbflash-gba-catalog.json','gbflash-notices.txt','usb-serial-MIT.txt'){
+        Copy-Item -LiteralPath "work/thor-apk/assets/$name" -Destination $nativeAssets.FullName -Force
+    }
     Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $nativeAssets.FullName 'CARTHOR-LICENSE') -Force
     foreach($notice in 'LICENSE','THIRD-PARTY-LICENSES'){
         Copy-Item -LiteralPath "work/nabu-sms4/$notice" -Destination (Join-Path $nativeAssets.FullName "nabu-tools-$notice") -Force
@@ -46,6 +49,7 @@ try {
     & "$bt/apksigner.bat" verify outputs/thor-sms4/Thor-DS-Reader.apk
     $assets = & "$bt/aapt.exe" list outputs/thor-sms4/Thor-DS-Reader.apk
     if ($assets -notcontains 'assets/nds-checksums.bin') { throw 'DS checksum catalog missing from signed APK.' }
+    if ($assets -notcontains 'assets/gbflash-gba-catalog.json') { throw 'GBA cartridge catalog missing from signed APK.' }
     if ($assets -notcontains 'lib/arm64-v8a/libcarthor_save.so') { throw 'Azahar save decoder missing from signed APK.' }
     foreach ($noticeAsset in 'CARTHOR-LICENSE','nabu-tools-LICENSE','nabu-tools-THIRD-PARTY-LICENSES','save3ds-LICENSE-APACHE','save3ds-LICENSE-MIT') {
         if ($assets -notcontains "assets/$noticeAsset") { throw "License notice missing from signed APK: $noticeAsset" }

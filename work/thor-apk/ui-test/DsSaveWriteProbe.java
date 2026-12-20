@@ -25,6 +25,8 @@ public final class DsSaveWriteProbe extends Instrumentation {
     private boolean recoverArtAcademy;
     private boolean artAcademy4k;
     private boolean production;
+    private boolean bandBrothers;
+    private boolean recoverBandBrothers;
     private String candidate;
     private boolean writeCandidate;
     private int flag;
@@ -40,6 +42,7 @@ public final class DsSaveWriteProbe extends Instrumentation {
         production = Boolean.parseBoolean(args.getString("production", "false"));
         candidate = args.getString("candidate", args.getString("candidate128", ""));
         writeCandidate = Boolean.parseBoolean(args.getString("writeCandidate", "false"));
+        recoverBandBrothers = Boolean.parseBoolean(args.getString("recoverBandBrothers", "false"));
         start();
     }
 
@@ -57,6 +60,12 @@ public final class DsSaveWriteProbe extends Instrumentation {
                     throw new IOException("Select a matching candidate and cartridge code.");
                 saveSize = "alternate-1m".equals(candidate) ? 1024 * 1024 : 128 * 1024;
                 writeBlock = "alternate-1m".equals(candidate) ? SECTOR : "macronix".equals(candidate) ? 4096 : 16384;
+            } else if ("AXBJ".equals(code)) {
+                bandBrothers = true;
+                saveSize = 8 * 1024 * 1024;
+                writeBlock = SECTOR;
+                if (flag != 1 && !(flag == 7 && recoverBandBrothers))
+                    throw new IOException("Select standard M25P64 write mode or an exact-image recovery.");
             } else if ("AD3E".equals(code)) {
                 chip = new byte[]{0x62, 0x16, 0, 0, 0, 0x62, 0x16, 0, 3};
                 saveSize = 4 * SECTOR;
@@ -80,6 +89,8 @@ public final class DsSaveWriteProbe extends Instrumentation {
                 throw new IOException("Select the Art Academy 4 KiB test profile.");
             if (production && !"YBNP".equals(code) && !eeprom)
                 throw new IOException("Select a verified production profile for this test.");
+            if (recoverBandBrothers && (!bandBrothers || !writeCandidate))
+                throw new IOException("Select the authorized M25P64 recovery test.");
             context = getTargetContext();
             byte[] original;
             if (candidate.isEmpty()) {
@@ -131,12 +142,37 @@ public final class DsSaveWriteProbe extends Instrumentation {
                 passed = true;
                 return;
             }
-            if (!Arrays.equals(original, live.data))
-                throw new IOException("The donor save differs from the archive.");
+            if (bandBrothers) {
+                testByte = firstErasedSectorInFirstBank(original);
+                if (testByte < 0) throw new IOException("No erased M25P64 sector in the first bank.");
+            }
             int address = testByte / writeBlock * writeBlock;
             result.putString("test_byte", Integer.toHexString(testByte));
             byte[] changed = original.clone();
             changed[testByte] ^= 1;
+            if (recoverBandBrothers) {
+                if (!Arrays.equals(live.data, original)) {
+                    if (!Arrays.equals(live.data, changed))
+                        throw new IOException("The AXBJ save matches neither the archive nor the exact test image.");
+                    progress("Trying the M25P64 sector erase with the alternate SMS4 timing.");
+                    IOException recoveryFailure = attemptWrite(live, address, original);
+                    progress("Reading the full AXBJ save after recovery.");
+                    DsSaveReader.Save recovered = readAgain();
+                    result.putString("recovered_sha256", hash(recovered.data));
+                    if (!Arrays.equals(recovered.data, original))
+                        throw new IOException("Could not verify the recovered AXBJ save.", recoveryFailure);
+                }
+                result.putString("verification", "The AXBJ save matches the verified original.");
+                passed = true;
+                return;
+            }
+            if (!Arrays.equals(original, live.data))
+                throw new IOException("The donor save differs from the archive.");
+            if (bandBrothers && !writeCandidate) {
+                result.putString("verification", "The AXBJ save matches the verified original. No write issued.");
+                passed = true;
+                return;
+            }
             progress("Writing the test sector.");
             IOException writeFailure = attemptWrite(live, address, changed);
             progress("Verifying the donor after the test write.");
@@ -225,7 +261,7 @@ public final class DsSaveWriteProbe extends Instrumentation {
                 .put((byte) 0xa1).putInt(address).putInt(writeBlock).put(parameters).array();
             try { port.writeSavePacket(packet, Arrays.copyOfRange(image, address, address + writeBlock)); }
             catch (IOException transportError) { return transportError; }
-            finally { Thread.sleep(2000); }
+            finally { Thread.sleep(bandBrothers ? 5000 : 2000); }
             return null;
         } finally { port.close(); }
     }
@@ -259,7 +295,7 @@ public final class DsSaveWriteProbe extends Instrumentation {
                 validProfile = DsSaveReader.isExplorersOfSkyWriteCandidate(save);
                 break;
             default:
-                validProfile = eeprom
+                validProfile = bandBrothers ? matchesM25p64(save.jedec) : eeprom
                     ? save.jedec[8] == (saveSize == 512 ? 1 : 2) && (saveSize == 512 || save.restoreSize == writeBlock)
                     : Arrays.equals(chip, save.jedec);
         }
@@ -298,6 +334,20 @@ public final class DsSaveWriteProbe extends Instrumentation {
         for (int offset = data.length - range; offset >= 0; offset -= range) {
             boolean erased = true;
             for (int i = offset; i < offset + range && erased; i++) erased = data[i] == (byte) 0xff;
+            if (erased) return offset;
+        }
+        return -1;
+    }
+
+    private static boolean matchesM25p64(byte[] id) {
+        return id.length == 9 && id[8] == 3 && id[0] == 0x20 && id[1] == 0x20 && id[2] == 0x17 &&
+            id[5] == 0x20 && id[6] == 0x20 && id[7] == 0x17;
+    }
+
+    private static int firstErasedSectorInFirstBank(byte[] data) {
+        for (int offset = SECTOR; offset < 1024 * 1024; offset += SECTOR) {
+            boolean erased = true;
+            for (int i = offset; i < offset + SECTOR && erased; ++i) erased = data[i] == (byte) 0xff;
             if (erased) return offset;
         }
         return -1;

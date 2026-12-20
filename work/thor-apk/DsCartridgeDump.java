@@ -55,15 +55,19 @@ final class DsCartridgeDump {
                 byte[] idCommand = command(0x9000000000000000L);
                 byte[] id = usb.romTransfer(idCommand, 4, false);
                 DsSaveReader.checkDsId(id);
-                byte[] header=readHeader(usb);
-                DsSaveReader.checkDsHeader(header);
-                ByteBuffer fields=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
-                String code=new String(header,12,4,"US-ASCII");
-                if(retail && !code.matches("[A-Z0-9]{4}"))
+                byte[] base = usb.romTransfer(command(0), 512, false);
+                DsSaveReader.checkDsHeader(base);
+                String code = new String(base, 12, 4, java.nio.charset.StandardCharsets.US_ASCII);
+                boolean validCode = code.matches("[A-Z0-9]{4}");
+                if (retail && !validCode)
                     throw new IOException("Could not identify the inserted DS game.");
-                boolean dev = knownDev != null && (knownDev.matches(header) || !code.matches("[A-Z0-9]{4}"));
-                if (knownDev != null && !dev && ((id[3] & 8) != 0 || !DsImage.canHavePlainSecureArea(header)))
+                boolean nand = (id[3] & 8) != 0;
+                boolean dev = knownDev != null && (!validCode || knownDev.matches(base));
+                // Retail NAND save preparation does not require the extended header.
+                if (knownDev != null && !dev && (nand || !DsImage.canHavePlainSecureArea(base)))
                     return false;
+                byte[] header = readHeader(usb, base, id);
+                ByteBuffer fields=ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
                 int exponent=header[20]&255;
                 boolean enhanced=header[18]==2 || header[18]==3;
                 if((header[18]!=0 && !enhanced) || exponent>12)throw new IOException("Unsupported DS cartridge mode or capacity");
@@ -80,7 +84,7 @@ final class DsCartridgeDump {
                 if(enhanced){
                     usb.romTransfer(command(0),0,true);
                     delay(150);
-                    if(!Arrays.equals(header,readHeader(usb)))
+                    if(!Arrays.equals(header,readHeader(usb, usb.romTransfer(command(0), 512, false), id)))
                         throw new IOException("Cartridge changed before DSi read");
                     active=startDumpSession(usb,header,id,twlTable,true,retail,idCommand);
                 }
@@ -107,8 +111,19 @@ final class DsCartridgeDump {
             }
         }
     }
-    private static byte[] readHeader(ReaderUsb usb)throws IOException {
-        byte[] base=usb.romTransfer(command(0),512,false);
+    private static byte[] readHeader(ReaderUsb usb, byte[] base, byte[] id)throws IOException {
+        if ((id[3] & 0x88) == 0x88) {
+            // These NAND carts return their header in 512-byte pages. A single 4 KiB
+            // request can corrupt the response and interrupt the following command.
+            byte[] header = Arrays.copyOf(base, 4096);
+            if (base[0x12] != 0 || base[0x1bf] != 0) {
+                for (int offset = 512; offset < header.length; offset += 512) {
+                    byte[] page = usb.romTransfer(command((long) offset << 24), 512, false);
+                    System.arraycopy(page, 0, header, offset, page.length);
+                }
+            }
+            return header;
+        }
         byte[] extended=usb.romTransfer(command(0),4096,false);
         if(!Arrays.equals(base,Arrays.copyOf(extended,base.length)))
             throw new IOException("Cartridge base and extended headers differ");
@@ -126,7 +141,7 @@ final class DsCartridgeDump {
                 delay(200);
                 clockStartupDummyRead(usb);
                 if (!Arrays.equals(id, usb.romTransfer(idCommand, 4, false))
-                        || !Arrays.equals(header, readHeader(usb))) {
+                        || !Arrays.equals(header, readHeader(usb, usb.romTransfer(command(0), 512, false), id))) {
                     throw new IOException("Cartridge changed while restarting the ROM read.");
                 }
             }

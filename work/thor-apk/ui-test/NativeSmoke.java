@@ -17,8 +17,10 @@ public final class NativeSmoke extends Instrumentation {
     private static final String APP = "com.kouzex.thorsms4";
     private final List<java.io.File> temporaryReferences = new java.util.ArrayList<>();
     private String expected;
+    private String expectedGameBoy;
     private boolean verifyCard1;
     private boolean layoutOnly;
+    private boolean auditArchives;
     private boolean verifyFirstGame;
     private boolean verifyDsSaveSelection;
     private boolean verifyDirectDsSaveActions;
@@ -43,8 +45,10 @@ public final class NativeSmoke extends Instrumentation {
 
     @Override public void onCreate(Bundle arguments) {
         expected = arguments.getString("expected", "disconnected");
+        expectedGameBoy = arguments.getString("expectedGameBoy");
         verifyCard1 = Boolean.parseBoolean(arguments.getString("verifyCard1", "false"));
         layoutOnly = Boolean.parseBoolean(arguments.getString("layoutOnly", "false"));
+        auditArchives = Boolean.parseBoolean(arguments.getString("auditArchives", "false"));
         verifyFirstGame = Boolean.parseBoolean(arguments.getString("verifyFirstGame", "false"));
         verifyDsSaveSelection = Boolean.parseBoolean(arguments.getString("verifyDsSaveSelection", "false"));
         verifyDirectDsSaveActions = Boolean.parseBoolean(arguments.getString("verifyDirectDsSaveActions", "false"));
@@ -214,7 +218,15 @@ public final class NativeSmoke extends Instrumentation {
                 return;
             }
             if (layoutOnly) {
-                result.putString("stream", "\nPASS: DS, 3DS and storage actions are grouped in order.\n");
+                verifySectionShortcuts(launched, automation);
+                result.putString("stream", "\nPASS: Platform and setup shortcuts reach the correct action groups.\n");
+                passed = true;
+                return;
+            }
+            if (auditArchives) {
+                verifyGbArchives(launched);
+                result.putString("stream", "\nPASS: Verified backup, changed backup, missing backup, and unverified backup.\n"
+                    + "PASS: RetroArch save copy, existing save preservation, and empty save rejection.\n");
                 passed = true;
                 return;
             }
@@ -226,11 +238,15 @@ public final class NativeSmoke extends Instrumentation {
                 return;
             }
             if ("disconnected".equals(expected)) {
-                boolean rememberedGame = launched.getPreferences(0).contains("lastDsGame");
                 await(automation, "SMS4 disconnected", false);
-                await(automation, rememberedGame
-                    ? "Play the last DS game from the library, or connect the SMS4 to read a cartridge."
-                    : "Connect the SMS4 to read a cartridge.", false);
+                if (expectedGameBoy == null) {
+                    await(automation, "GBFlash disconnected", false);
+                    await(automation, "Connect a reader to use a cartridge. Games in your library can still be opened.", false);
+                } else {
+                    await(automation, "GBFlash connected", false);
+                    await(automation, expectedGameBoy, false);
+                    verifyGbLibraryPrompt(launched, automation);
+                }
                 verifyDisconnectedAction(launched, automation, "Back up 3DS save", "3DS save backup stopped", expectedError);
                 verifyDisconnectedAction(launched, automation, "Write 3DS save to cart", "3DS save restore stopped", expectedError);
                 verifyDisconnectedAction(launched, automation, "Write Azahar save to cart", "Could not prepare cartridge save", expectedError);
@@ -291,8 +307,8 @@ public final class NativeSmoke extends Instrumentation {
         reveal(activity, "Back up 3DS save");
         click(automation, "Back up 3DS save");
         click(automation, "Back up");
-        reveal(activity, "Export save");
-        await(automation, "Export save", true);
+        reveal(activity, "Export DS / 3DS save");
+        await(automation, "Export DS / 3DS save", true);
         java.lang.reflect.Field field = activity.getClass().getDeclaredField("status");
         field.setAccessible(true);
         android.widget.TextView status = (android.widget.TextView) field.get(activity);
@@ -302,8 +318,8 @@ public final class NativeSmoke extends Instrumentation {
         });
         runOnMainSync(activity::recreate);
         await(automation, "Verified backup ready to export.", false);
-        reveal(carthor, "Export save");
-        await(automation, "Export save", true);
+        reveal(carthor, "Export DS / 3DS save");
+        await(automation, "Export DS / 3DS save", true);
     }
 
     private void verifyCtrSaveSelection(Activity activity, UiAutomation automation) throws Exception {
@@ -722,18 +738,120 @@ public final class NativeSmoke extends Instrumentation {
         java.util.ArrayList<String> actual = new java.util.ArrayList<>();
         readActionLabels(activity.getWindow().getDecorView(), actual);
         List<String> expected = java.util.Arrays.asList("DS", "Play DS cartridge", "Open DS game",
-            "Back up DS game + save", "Back up DS dev cart", "Back up DS save", "Write DS save to cart", "Prepare melonDS save",
+            "Back up DS game + save", "Back up DS save", "Write DS save to cart", "Prepare melonDS save", "Back up DS dev cart",
             "3DS", "Back up 3DS save", "Write 3DS save to cart", "Prepare Azahar save",
             "Write Azahar save to cart",
-            "STORAGE", "Export save", "Set up library", "Import 3DS boot ROM");
+            "GB / GBC / GBA", "Play GB cartridge", "Open last game backup", "Back up game + save",
+            "Back up save", "Write save to cart",
+            "STORAGE & SETUP", "Set up library", "Export DS / 3DS save", "Set RetroArch save folder", "Import 3DS boot ROM");
         if (!expected.equals(actual)) throw new AssertionError("Unexpected action order: " + actual);
     }
 
+    private void verifySectionShortcuts(Activity activity, UiAutomation automation) {
+        String[][] sections = {
+            {"DS / 3DS", "Play DS cartridge"},
+            {"GB / GBC / GBA", "Play GB cartridge"},
+            {"Setup", "Set up library"},
+        };
+        for (String[] section : sections) {
+            runOnMainSync(() -> {
+                android.view.View link = button(activity.getWindow().getDecorView(), section[0]);
+                if (link == null) throw new AssertionError("Missing shortcut: " + section[0]);
+                link.requestRectangleOnScreen(new android.graphics.Rect(0, 0, link.getWidth(), link.getHeight()), true);
+                if (!link.performClick()) throw new AssertionError("Could not open: " + section[0]);
+            });
+            await(automation, section[1], true);
+        }
+    }
+
+    private void verifyGbLibraryPrompt(Activity activity, UiAutomation automation) {
+        android.content.SharedPreferences prefs = activity.getPreferences(0);
+        String library = prefs.getString("library", null);
+        try {
+            prefs.edit().remove("library").commit();
+            reveal(activity, "Write save to cart");
+            click(automation, "Write save to cart");
+            await(automation, "Set up the CARTHOR library", false);
+            await(automation, "Choose folder", true);
+            click(automation, "Cancel");
+            await(automation, "Write save to cart", true);
+        } finally {
+            prefs.edit().putString("library", library).commit();
+        }
+    }
+
+    private void verifyGbArchives(Activity activity) throws Exception {
+        ClassLoader types = activity.getClassLoader();
+        java.lang.reflect.Method verify = types.loadClass(APP + ".GbFlashOperations").getDeclaredMethod(
+            "verifyArchivedGame", android.content.Context.class, android.net.Uri.class);
+        verify.setAccessible(true);
+        java.lang.reflect.Method prepare = types.loadClass(APP + ".GbRetroArch").getDeclaredMethod(
+            "prepareSave", android.content.Context.class, android.net.Uri.class, android.net.Uri.class, String.class);
+        prepare.setAccessible(true);
+        java.io.File scratch = java.io.File.createTempFile("carthor-audit-", ".bin", activity.getCacheDir());
+        android.net.Uri source = android.net.Uri.fromFile(scratch);
+        android.content.SharedPreferences verified = activity.getSharedPreferences("verifiedGbFlashImages", 0);
+        String key = "audit/" + source;
+        String folder = activity.getPreferences(0).getString("gbRetroArchSaves", null);
+        if (folder == null) throw new AssertionError("Configure the RetroArch save folder before running this test.");
+        android.net.Uri tree = android.net.Uri.parse(folder);
+        android.net.Uri dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(
+            tree, android.provider.DocumentsContract.getTreeDocumentId(tree));
+        android.content.ContentResolver resolver = activity.getContentResolver();
+        String stem = scratch.getName();
+        android.net.Uri published = null, empty = null;
+        byte[] original = {1, 2, 3};
+        try {
+            java.nio.file.Files.write(scratch.toPath(), original);
+            expectAuditError(verify, "failed verification", activity, source);
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(original);
+            StringBuilder hash = new StringBuilder();
+            for (byte value : digest) hash.append(String.format(java.util.Locale.ROOT, "%02x", value & 255));
+            verified.edit().putString(key, hash.toString()).commit();
+            verify.invoke(null, activity, source);
+            java.nio.file.Files.write(scratch.toPath(), new byte[]{1, 2});
+            expectAuditError(verify, "failed verification", activity, source);
+            java.nio.file.Files.delete(scratch.toPath());
+            expectAuditError(verify, "unavailable", activity, source);
+
+            java.nio.file.Files.write(scratch.toPath(), original);
+            prepare.invoke(null, activity, tree, source, stem + ".gba");
+            published = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
+                android.provider.DocumentsContract.getDocumentId(dir) + "/" + stem + ".srm");
+            java.nio.file.Files.write(scratch.toPath(), new byte[]{9, 8, 7});
+            prepare.invoke(null, activity, tree, source, stem + ".gba");
+            try (java.io.InputStream stream = resolver.openInputStream(published)) {
+                if (stream == null || stream.read() != 1 || stream.read() != 2 || stream.read() != 3 || stream.read() != -1)
+                    throw new AssertionError("RetroArch working save was replaced or truncated.");
+            }
+            empty = android.provider.DocumentsContract.createDocument(resolver, dir, "application/octet-stream", stem + "-empty.srm");
+            if (empty == null) throw new AssertionError("Could not create empty save fixture.");
+            expectAuditError(prepare, "save is empty", activity, tree, source, stem + "-empty.gba");
+        } finally {
+            verified.edit().remove(key).commit();
+            scratch.delete();
+            if (published != null) android.provider.DocumentsContract.deleteDocument(resolver, published);
+            if (empty != null) android.provider.DocumentsContract.deleteDocument(resolver, empty);
+        }
+    }
+
+    private static void expectAuditError(java.lang.reflect.Method action, String message, Object... arguments) throws Exception {
+        try {
+            action.invoke(null, arguments);
+            throw new AssertionError("Expected an error containing " + message);
+        } catch (java.lang.reflect.InvocationTargetException wrapped) {
+            Throwable error = wrapped.getCause();
+            if (!(error instanceof java.io.IOException) || error.getMessage() == null || !error.getMessage().contains(message))
+                throw wrapped;
+        }
+    }
+
     private static void readActionLabels(android.view.View view, List<String> labels) {
+        if ("section-shortcut".equals(view.getTag())) return;
         if (view instanceof android.widget.TextView) {
             String text = ((android.widget.TextView) view).getText().toString();
             if (view instanceof android.widget.Button || text.equals("DS")
-                    || text.equals("3DS") || text.equals("STORAGE")) labels.add(text);
+                    || text.equals("3DS") || text.equals("GB / GBC / GBA") || text.equals("STORAGE & SETUP")) labels.add(text);
         }
         if (view instanceof android.view.ViewGroup) {
             android.view.ViewGroup parent = (android.view.ViewGroup) view;
@@ -951,6 +1069,9 @@ public final class NativeSmoke extends Instrumentation {
         String previousAccess = prefs.getString(directKey, null);
         android.net.Uri game = libraryGameUri(offlineGame + ".nds");
         try {
+            java.lang.reflect.Method title = activity.getClass().getDeclaredMethod("displayTitle", String.class);
+            title.setAccessible(true);
+            String expectedLastGame = "Last DS game · " + title.invoke(activity, offlineGame);
             runOnMainSync(() -> {
                 try {
                     remember.invoke(activity, game, true);
@@ -958,15 +1079,13 @@ public final class NativeSmoke extends Instrumentation {
                 } catch (ReflectiveOperationException e) { throw new AssertionError(e); }
             });
             await(automation, "SMS4 connected", false);
-            await(automation, "Choose a cartridge action.", false);
-            await(automation, offlineGame, false);
+            await(automation, expectedLastGame, false);
             runOnMainSync(() -> {
                 try { update.invoke(activity, new Object[]{null}); }
                 catch (ReflectiveOperationException e) { throw new AssertionError(e); }
             });
             await(automation, "SMS4 disconnected", false);
-            await(automation, "Play the last DS game from the library, or connect the SMS4 to read a cartridge.", false);
-            await(automation, offlineGame, false);
+            await(automation, expectedLastGame, false);
             if (verifyOfflineDirect) prefs.edit().remove(directKey).commit();
             click(automation, "Play DS cartridge");
             if (verifyOfflineDirect) {

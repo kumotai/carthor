@@ -20,6 +20,7 @@ final class DsSaveReader {
         byte[] read(byte[] packet, int count) throws IOException;
         void write(byte[] packet, byte[] data) throws IOException;
         void waitForWrite() throws IOException;
+        default void waitForWrite(int millis) throws IOException { waitForWrite(); }
     }
 
     interface Archive {
@@ -168,6 +169,7 @@ final class DsSaveReader {
                 restoreSize = SECTOR;
             if ("VAAV".equals(code) && manufacturer == 0xc2 && kind == 0x20 && capacity == 0x17 && family == 3 && agrees)
                 restoreSize = FLASH_4K_SECTOR;
+            if (isBandBrothersFlash(code, chip)) restoreSize = SECTOR;
             profile = sanyo ? "Sanyo flash" : kind == 0x40 ? "M45PE flash" : "SPI flash";
         } else throw new IOException("Unsupported save chip " + hexId(chip) + ". No save was written.");
         if (size <= 0) throw new IOException("Could not determine this cartridge's save capacity.");
@@ -329,6 +331,11 @@ final class DsSaveReader {
         return micron || sanyo;
     }
 
+    private static boolean isBandBrothersFlash(String code, byte[] chip) {
+        return "AXBJ".equals(code) && chip[8] == 3 && chip[0] == 0x20 && chip[1] == 0x20 && chip[2] == 0x17
+            && chip[5] == 0x20 && chip[6] == 0x20 && chip[7] == 0x17;
+    }
+
     private static boolean restore(Bus bus, ToIntFunction<String> catalogSize, Save expected,
             byte[] replacement, Archive archive, IntConsumer progress, int blockSize) throws IOException {
         if (blockSize == 0 || replacement.length != expected.data.length)
@@ -356,15 +363,20 @@ final class DsSaveReader {
         } else params[0] = 1;
         byte[] expectedData = current.data.clone();
         boolean verifyByBlock = expectedData.length > 1024 * 1024;
+        boolean bandBrothers = isBandBrothersFlash(current.code, current.jedec);
         for (int address = 0; address < replacement.length; address += blockSize) {
             int end = address + blockSize;
             byte[] sector = Arrays.copyOfRange(replacement, address, end);
-            if (!Arrays.equals(sector, Arrays.copyOfRange(expectedData, address, end))) {
+            byte[] previous = Arrays.copyOfRange(expectedData, address, end);
+            if (!Arrays.equals(sector, previous)) {
                 checkIdentity(bus, current.id, current.header, current.jedec);
                 if (verifyByBlock && !matchesRange(bus, current.parameters, expectedData, address, end))
                     throw new IOException("A save block changed before writing. The pre-write backup was kept.");
-                bus.write(packet(0xa1, address, sector.length, params), sector);
-                bus.waitForWrite();
+                if (bandBrothers) writeBandBrothersSector(bus, current, address, params, previous, sector);
+                else {
+                    bus.write(packet(0xa1, address, sector.length, params), sector);
+                    bus.waitForWrite();
+                }
                 System.arraycopy(sector, 0, expectedData, address, sector.length);
                 checkIdentity(bus, current.id, current.header, current.jedec);
                 int checkStart = verifyByBlock ? address : 0;
@@ -378,6 +390,34 @@ final class DsSaveReader {
         if (!current.sameProfile(verified) || !Arrays.equals(verified.data, replacement))
             throw new IOException("Final restore verification failed. The pre-restore backup was kept.");
         return true;
+    }
+
+    private static void writeBandBrothersSector(Bus bus, Save current, int address, byte[] programParams,
+            byte[] previous, byte[] sector) throws IOException {
+        boolean needsErase = false;
+        for (int i = 0; i < sector.length; i++) {
+            if ((previous[i] & sector[i]) != sector[i]) {
+                needsErase = true;
+                break;
+            }
+        }
+        if (needsErase) {
+            byte[] erased = new byte[SECTOR];
+            Arrays.fill(erased, (byte) 0xff);
+            byte[] eraseParams = programParams.clone();
+            eraseParams[0] = 7;
+            bus.write(packet(0xa1, address, erased.length, eraseParams), erased);
+            bus.waitForWrite(5000);
+            checkIdentity(bus, current.id, current.header, current.jedec);
+            for (int offset = 0; offset < erased.length; offset += CHUNK) {
+                if (!uniform(read(bus, current.parameters, address + offset, CHUNK), 255))
+                    throw new IOException("Band Brothers DX flash erase did not verify. The pre-write backup was kept.");
+            }
+        }
+        if (!uniform(sector, 255)) {
+            bus.write(packet(0xa1, address, sector.length, programParams), sector);
+            bus.waitForWrite(5000);
+        }
     }
 
     private static boolean matchesRange(Bus bus, byte[] params, byte[] expected, int start, int end)

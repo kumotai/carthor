@@ -1,0 +1,10 @@
+GBFlash protocol and GBA cartridge catalog
+
+CARTHOR's implementation references FlashGBX by Lesserkuma and contributors,
+distributed under GNU GPL version 3. The GBA catalog is copied from FlashGBX.
+https://github.com/Lesserkuma/FlashGBX/tree/c82c65a2ca65cfd0e0bfc6dc2f3e99c46eb8ebaa
+
+The CH340 serial initialization references usb-serial-for-android by Mike
+Wakerly and contributors, distributed under the MIT license included alongside
+this notice.
+https://github.com/mik3y/usb-serial-for-android/tree/18be5076eac9609e05fc6f8eb8364c4c97a34695

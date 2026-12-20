@@ -70,11 +70,16 @@ public final class DsNandBackupTest {
         final byte[] id = new byte[512], buffer = new byte[2048], data = new byte[2048];
         int window, pages, commits;
         boolean enabled, dropPage, refuseCommit;
+        final int start;
 
-        WriteCart() { id[0] = (byte) 0xec; }
+        WriteCart() { this(START); }
+        WriteCart(int start) {
+            this.start = start;
+            id[0] = (byte) 0xec;
+        }
 
         @Override public void loadPage(int address, byte[] contents) throws IOException {
-            if (!enabled || window != START || address != START || contents.length != 512 || pages >= 4)
+            if (!enabled || window != start || address != start || contents.length != 512 || pages >= 4)
                 throw new AssertionError("Invalid NAND data-out");
             if (dropPage && pages == 1) throw new IOException("Simulated data-out disconnect");
             System.arraycopy(contents, 0, buffer, pages++ * 512, 512);
@@ -86,7 +91,7 @@ public final class DsNandBackupTest {
                     if (length != 512 || window != 0) throw new AssertionError("Invalid NAND ID");
                     return id.clone();
                 case 0xb2:
-                    if (address != START || window != 0) throw new AssertionError("Invalid NAND window");
+                    if (address != start || window != 0) throw new AssertionError("Invalid NAND window");
                     window = address;
                     break;
                 case 0xd6:
@@ -110,7 +115,7 @@ public final class DsNandBackupTest {
                 case 0xb7:
                     if (length != 512 || window == 0 || enabled || pages != 0)
                         throw new AssertionError("Invalid NAND read-back");
-                    return Arrays.copyOfRange(data, address - START, address - START + length);
+                    return Arrays.copyOfRange(data, address - start, address - start + length);
                 case 0x8b:
                     if (enabled || pages != 0 || window == 0) throw new AssertionError("Exited with pending data");
                     window = 0;
@@ -134,6 +139,7 @@ public final class DsNandBackupTest {
     public static void main(String[] args) throws IOException {
         byte[] bandHeader = new byte[512];
         bandHeader[20] = 9;
+        System.arraycopy(new byte[]{'A', 'X', 'B', 'J'}, 0, bandHeader, 12, 4);
         WriteCart writer = new WriteCart();
         byte[] originalBlock = writer.data.clone();
         byte[] updatedBlock = originalBlock.clone();
@@ -160,6 +166,40 @@ public final class DsNandBackupTest {
         rejects(() -> DsNandBackup.writeVerifiedBlockCandidate(unprogrammed, "AXBJ", bandHeader,
             0, unprogrammed.id, originalBlock, updatedBlock), "verification failed");
         System.out.println("NAND candidate round trip passed; protected range, stale backup, short data-out and failed program rejected.");
+        byte[] warioHeader = new byte[512];
+        warioHeader[20] = 10;
+        System.arraycopy(new byte[]{'U', 'O', 'R', 'J'}, 0, warioHeader, 12, 4);
+        ByteBuffer.wrap(warioHeader).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(0x94, (short) 848).putShort(0x96, (short) 848);
+        // Exercise the same nonzero NAND window selected in the physical save backup.
+        int warioOffset = 0x00fc0000;
+        WriteCart wario = new WriteCart(0x079c0000);
+        byte[] warioOriginal = wario.data.clone();
+        byte[] otherRegion = warioHeader.clone();
+        otherRegion[15] = 'E';
+        rejects(() -> DsNandBackup.writeVerifiedBlockCandidate(wario, "UORJ", otherRegion,
+            warioOffset, wario.id, warioOriginal, updatedBlock), "header does not match");
+        byte[] otherChipId = wario.id.clone();
+        otherChipId[1] ^= 1;
+        rejects(() -> DsNandBackup.writeVerifiedBlockCandidate(wario, "UORJ", warioHeader,
+            warioOffset, otherChipId, warioOriginal, updatedBlock), "chip changed before");
+        if (wario.window != 0 || wario.enabled || wario.pages != 0 || wario.commits != 0)
+            throw new AssertionError("Wrong NAND chip reached the WarioWare write path");
+        DsNandBackup.writeVerifiedBlockCandidate(wario, "UORJ", warioHeader,
+            warioOffset, wario.id, warioOriginal, updatedBlock);
+        if (!Arrays.equals(updatedBlock, wario.data) || wario.commits != 1 || wario.window != 0)
+            throw new AssertionError("WarioWare test write did not verify");
+        DsNandBackup.writeVerifiedBlockCandidate(wario, "UORJ", warioHeader,
+            warioOffset, wario.id, updatedBlock, warioOriginal);
+        if (!Arrays.equals(warioOriginal, wario.data) || wario.commits != 2 || wario.window != 0)
+            throw new AssertionError("WarioWare original was not restored");
+        wario.dropPage = true;
+        rejects(() -> DsNandBackup.writeVerifiedBlockCandidate(wario, "UORJ", warioHeader,
+            warioOffset, wario.id, warioOriginal, updatedBlock), "disconnect");
+        if (wario.commits != 2 || !Arrays.equals(warioOriginal, wario.data))
+            throw new AssertionError("Interrupted WarioWare data transfer reached NAND");
+        System.out.println("Japanese WarioWare NAND test write and restore passed in simulation.");
+        if (args.length == 1 && "--write-only".equals(args[0])) return;
         if (!DsNandBackup.supportsMelonSave("UXBP", 8L << 20) ||
                 !DsNandBackup.supportsMelonSave("UORE", 16L << 20) ||
                 !DsNandBackup.supportsMelonSave("UORJ", 16L << 20) ||
@@ -195,10 +235,18 @@ public final class DsNandBackupTest {
         for (String code : new String[]{"AXBJ", "UXBP", "UORE", "UORJ", "UORP", "USKV", "UGDJ"}) {
             int size = DsNandBackup.saveSize(code);
             boolean japanBandBrothers = code.equals("AXBJ");
-            byte[] profileHeader = japanBandBrothers ? new byte[512] : header;
+            byte[] profileHeader = japanBandBrothers ? new byte[512] : header.clone();
             profileHeader[20] = (byte) (japanBandBrothers ? 9 : 12);
             profileHeader[18] = (byte) (code.equals("USKV") ? 2 : 0);
+            if (code.equals("UORJ")) {
+                // The tested Japanese cartridge has a 128 MiB capacity and equal ROM/RW boundaries.
+                profileHeader[20] = 10;
+                ByteBuffer.wrap(profileHeader).order(ByteOrder.LITTLE_ENDIAN)
+                    .putShort(0x94, (short) 848).putShort(0x96, (short) 848);
+            }
             int start = DsNandBackup.saveStart(code, profileHeader, size);
+            if (code.equals("UORJ") && start != 0x06a00000)
+                throw new AssertionError("Wrong Japanese WarioWare NAND start");
             Cart cart = new Cart(start, size);
             int[] lastProgress = {0};
             DsNandBackup.readVerified(cart, start, size, OutputStream.nullOutputStream(), progress -> {

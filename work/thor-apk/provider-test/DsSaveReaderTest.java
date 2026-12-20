@@ -125,6 +125,20 @@ public final class DsSaveReaderTest {
                     packet[22] != 2 || packet[23] != 0x20 || data.length != 4096))
                 throw new AssertionError("Wrong Macronix sector erase or write framing");
             writes++;
+            if (probe[5] == 0x20 && probe[6] == 0x20 && probe[7] == 0x17) {
+                int flag = packet[10] & 255;
+                if (packet[11] != 3 || (packet[12] & 255) != 255 || packet[22] != 2 ||
+                    (packet[23] & 255) != 0xd8 || data.length != 65536 || (flag != 1 && flag != 7))
+                    throw new AssertionError("Wrong M25P64 sector framing");
+                if (!refuseWrite) {
+                    for (int i = 0; i < data.length; i++) {
+                        if (flag == 7 && data[i] != (byte) 0xff)
+                            throw new AssertionError("Erase request included program data");
+                        memory[address + i] = flag == 7 ? (byte) 0xff : (byte) (memory[address + i] & data[i]);
+                    }
+                }
+                return;
+            }
             if (!refuseWrite) System.arraycopy(data, 0, memory, address, data.length);
         }
 
@@ -246,6 +260,43 @@ public final class DsSaveReaderTest {
         require(nor.writes == 2 && Arrays.equals(nor.memory, norOriginal.data));
         nor.code("VAAE", 2, 0);
         require(DsSaveReader.backup(nor, code -> 0, ignored -> {}).restoreSize == 0);
+        Cart band = new Cart(8 * 1024 * 1024, 0x20, 0x20, 0x17, 3);
+        band.code("AXBJ", 0, 1);
+        int sectorStart = 0x7d0000;
+        Arrays.fill(band.memory, sectorStart, sectorStart + 65536, (byte) 0xff);
+        DsSaveReader.Save bandOriginal = DsSaveReader.backup(band, code -> 0, ignored -> {});
+        require(bandOriginal.restoreSize == 65536);
+        byte[] bandFirstEdit = bandOriginal.data.clone();
+        bandFirstEdit[sectorStart] = (byte) 0xfe;
+        require(DsSaveReader.restore(band, code -> 0, bandOriginal, bandFirstEdit, original -> {
+            require(Arrays.equals(bandOriginal.data, original));
+            band.archived = true;
+        }, ignored -> {}));
+        require(band.writes == 1 && Arrays.equals(band.memory, bandFirstEdit));
+        DsSaveReader.Save bandChanged = DsSaveReader.backup(band, code -> 0, ignored -> {});
+        byte[] bandSecondEdit = bandOriginal.data.clone();
+        bandSecondEdit[sectorStart] = (byte) 0xfd;
+        band.refuseWrite = true;
+        try {
+            DsSaveReader.restore(band, code -> 0, bandChanged, bandSecondEdit, original -> {}, ignored -> {});
+            throw new AssertionError("M25P64 programmed after a failed erase");
+        } catch (IOException e) {
+            require(e.getMessage().contains("erase did not verify") && band.writes == 2);
+            require(Arrays.equals(band.memory, bandFirstEdit));
+        }
+        band.refuseWrite = false;
+        require(DsSaveReader.restore(band, code -> 0, bandChanged, bandSecondEdit, original -> {
+            require(Arrays.equals(bandFirstEdit, original));
+        }, ignored -> {}));
+        require(band.writes == 4 && Arrays.equals(band.memory, bandSecondEdit));
+        DsSaveReader.Save bandUpdated = DsSaveReader.backup(band, code -> 0, ignored -> {});
+        require(DsSaveReader.restore(band, code -> 0, bandUpdated, bandOriginal.data, original -> {}, ignored -> {}));
+        require(band.writes == 5 && Arrays.equals(band.memory, bandOriginal.data));
+        band.code("VAAE", 2, 0);
+        require(DsSaveReader.backup(band, code -> 0, ignored -> {}).restoreSize == 0);
+        band.code("AXBJ", 0, 1);
+        band.probe[8] = 2;
+        require(DsSaveReader.backup(band, code -> 0, ignored -> {}).restoreSize == 0);
         Cart books = new Cart(1048576, 0x20, 0x40, 0x14, 3);
         books.code("YBNP", 0, 0);
         DsSaveReader.Save booksOriginal = DsSaveReader.backup(books, code -> 0, ignored -> {});

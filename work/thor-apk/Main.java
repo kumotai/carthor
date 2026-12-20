@@ -13,7 +13,7 @@ import java.io.*;
 
 public class Main extends Activity {
     private ReaderUsb usb;
-    private TextView status, cartridge, usbStatus, slotStatus;
+    private TextView status, cartridge, usbStatus, slotStatus, lastDsStatus;
     private CarthorProgress transfer;
     private ScrollView actionScroll;
     private Button export;
@@ -24,6 +24,9 @@ public class Main extends Activity {
     private boolean busy;
     private AlertDialog ctrBackupDialog;
     private static final String CONNECT_SMS4 = "Connect the SMS4 to the Thor and try again.";
+    private static final String CONNECT_GBFLASH = "Connect the GeekSimon GBFlash reader to the Thor.";
+    private static final long GB_PROBE_INTERVAL_MS = 1200;
+    private static final long GB_PROBE_RETRY_MS = 350;
     private static final String NO_OFFLINE_GAME = "Connect the SMS4 to play a cartridge or use Open DS game to pick a copy.";
     private static final int SET_UP_LIBRARY = 5;
     private static final int IMPORT_CTR_RESTORE = 7;
@@ -34,9 +37,23 @@ public class Main extends Activity {
     private static final int IMPORT_BOOT_ROM = 12;
     private static final int CHOOSE_AZAHAR_GAME_IMAGE = 13;
     private static final int CHOOSE_AZAHAR_EDITS = 14;
+    private static final int CHOOSE_GB_SAVE = 15;
+    private static final int SET_UP_RETROARCH_SAVES = 16;
+    private static final int SET_UP_LIBRARY_AND_GBFLASH = 17;
+    private Uri pendingRetroArchGame, pendingRetroArchSave;
+    private String pendingGbAction;
+    private Intent retryRetroArchLaunch;
+    private long retroArchLaunchTime;
+    private TextView gbStatus, gbCartridge, lastGbStatus;
+    private String gbReaderName;
+    private int gbProbeMisses;
+    private boolean gbProbeRunning, automaticGbPermissionRequested;
+    private final Object gbFlashLock = new Object();
+    private final Runnable gbProbe = this::probeGbFlash;
     private Uri pendingAzaharGame;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private BroadcastReceiver usbPermissionResult;
+    private UsbDevice usbPermissionDevice;
     private Runnable usbPermissionTimeout;
     private String readerName;
     private String idlePrompt;
@@ -57,13 +74,15 @@ public class Main extends Activity {
             selectedBackup = state.getString("selectedBackup");
             exportTitle = state.getString("exportTitle");
             pendingAzaharGame = state.getParcelable("pendingAzaharGame");
+            pendingRetroArchGame = state.getParcelable("pendingRetroArchGame");
+            pendingRetroArchSave = state.getParcelable("pendingRetroArchSave");
+            pendingGbAction = state.getString("pendingGbAction");
         }
         loadDisplayTitles();
         buildScreen();
-        String loaded = getPreferences(0).getString("lastDsGame", null);
-        if (loaded != null) cartridge.setText("Last played: " + displayTitle(loaded));
+        refreshLibraryLabels();
         if (selectedBackup != null) {
-            status.setText("Verified backup ready to export.");
+            showReaderDetail(status, "Verified backup ready to export.");
         }
         IntentFilter usbEvents = new IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         usbEvents.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
@@ -77,18 +96,51 @@ public class Main extends Activity {
         resumed = true;
         refreshUsbConnection();
         scheduleProbe(0);
+        Intent retry = retryRetroArchLaunch;
+        retryRetroArchLaunch = null;
+        if (retry != null && android.os.SystemClock.elapsedRealtime() - retroArchLaunchTime < 2500) {
+            // Some RetroArch builds exit their process while switching content.
+            // Retry once from the foreground after Android returns here.
+            ui.post(() -> {
+                if (resumed && !isFinishing() && !isDestroyed() && !busy) startGbEmulator(retry);
+            });
+        }
     }
 
     @Override protected void onPause() {
         resumed = false;
         probeGeneration++;
         ui.removeCallbacks(probeCartridge);
+        ui.removeCallbacks(gbProbe);
         super.onPause();
     }
 
     private UsbDevice refreshUsbConnection() {
+        UsbDevice gbFlash = attachedGbFlash();
+        String currentGbReader = gbFlash == null ? null : gbFlash.getDeviceName();
+        if (gbStatus != null && !java.util.Objects.equals(gbReaderName, currentGbReader)) {
+            gbReaderName = currentGbReader;
+            automaticGbPermissionRequested = false;
+            gbProbeMisses = 0;
+            gbStatus.setText(gbFlash == null ? "GBFlash disconnected" : "GBFlash connected");
+            showReaderDetail(gbCartridge, gbFlash == null ? "" : "Checking cartridge…");
+        }
+        scheduleGbProbe(0);
         UsbDevice device = usb.attachedReader();
         updateUsbConnection(device == null ? null : device.getDeviceName());
+        if (usbPermissionDevice != null) {
+            boolean gbPermission = GbFlashUsb.supports(usbPermissionDevice);
+            if (!usbPermissionDevice.equals(gbPermission ? gbFlash : device)) {
+                clearUsbPermissionRequest();
+                setBusy(false);
+                report((gbPermission ? "The GBFlash" : "The SMS4") + " was disconnected. Reconnect it and try again.");
+            }
+        }
+        CharSequence current = status.getText();
+        if (idlePrompt.contentEquals(current) || CONNECT_SMS4.contentEquals(current)
+                || NO_OFFLINE_GAME.contentEquals(current) || CONNECT_GBFLASH.contentEquals(current)) {
+            showReaderDetail(status, idlePrompt = readerPrompt());
+        }
         return device;
     }
 
@@ -99,22 +151,9 @@ public class Main extends Activity {
         automaticPermissionRequested = false;
         probeNeedsRecovery = false;
         usbStatus.setText(deviceName == null ? "SMS4 disconnected" : "SMS4 connected");
-        slotStatus.setVisibility(deviceName == null ? android.view.View.GONE : android.view.View.VISIBLE);
-        slotStatus.setText("Checking the cartridge…");
-        String loaded = getPreferences(0).getString("lastDsGame", null);
-        cartridge.setText(deviceName != null ? "Checking cartridge…" : loaded == null ? "No game loaded" : "Last played: " + displayTitle(loaded));
-        CharSequence currentStatus = status.getText();
-        if (idlePrompt.contentEquals(currentStatus) || CONNECT_SMS4.contentEquals(currentStatus)
-                || NO_OFFLINE_GAME.contentEquals(currentStatus)) {
-            idlePrompt = readerPrompt();
-            status.setText(idlePrompt);
-        }
+        showReaderDetail(cartridge, deviceName == null ? "" : "Checking cartridge…");
+        showReaderDetail(slotStatus, "");
         selected = null;
-        if (usbPermissionResult != null) {
-            clearUsbPermissionRequest();
-            setBusy(false);
-            report("The SMS4 connection changed. Tap the action again.");
-        }
         scheduleProbe(0);
     }
 
@@ -131,7 +170,7 @@ public class Main extends Activity {
         UsbDevice device = usb.attachedReader();
         if (device == null || !device.getDeviceName().equals(readerName)) return;
         if (!usb.hasPermission(device)) {
-            slotStatus.setText("USB access is needed to identify the cartridge.");
+            showReaderDetail(slotStatus, "Allow USB access to identify the cartridge.");
             if (!automaticPermissionRequested) {
                 automaticPermissionRequested = true;
                 requestReaderPermission(device, null, () -> scheduleProbe(0));
@@ -167,12 +206,28 @@ public class Main extends Activity {
     }
 
     private void showInsertedCartridge(String title, String emptyHint) {
-        String loaded = getPreferences(0).getString("lastDsGame", null);
-        String heading = title != null ? displayTitle(title) : "No cartridge identified";
-        if (!heading.contentEquals(cartridge.getText())) cartridge.setText(heading);
-        String detail = title == null ? emptyHint : "Cartridge inserted";
-        if (loaded != null && !loaded.equals(title)) detail += "  •  Last played: " + displayTitle(loaded);
-        if (!detail.contentEquals(slotStatus.getText())) slotStatus.setText(detail);
+        showReaderDetail(cartridge, title == null ? "" : displayTitle(title));
+        showReaderDetail(slotStatus, title == null ? emptyHint : "");
+    }
+
+    private void refreshLibraryLabels() {
+        android.content.SharedPreferences prefs = getPreferences(0);
+        String ds = prefs.getString("lastDsGame", null);
+        showReaderDetail(lastDsStatus, ds == null ? "" : "Last DS game · " + displayTitle(ds));
+        String gb = prefs.getString("lastGbFlashTitle", null);
+        String lastBackup = prefs.getString("lastGbFlashGame", null);
+        if (gb == null && lastBackup != null) {
+            String path = Uri.parse(lastBackup).getLastPathSegment();
+            if (path != null) gb = path.substring(path.lastIndexOf('/') + 1)
+                .replaceFirst(" \\[[A-Za-z0-9-]+\\]\\.(gb|gbc|gba)$", "")
+                .replaceFirst("\\.(gb|gbc|gba)$", "");
+        }
+        showReaderDetail(lastGbStatus, gb == null ? "" : "Last GB game · " + gb);
+    }
+
+    private static void showReaderDetail(TextView view, String text) {
+        if (!text.contentEquals(view.getText())) view.setText(text);
+        view.setVisibility(text.isEmpty() ? android.view.View.GONE : android.view.View.VISIBLE);
     }
 
     private final java.util.Map<String, String> dsTitles = new java.util.HashMap<>();
@@ -202,10 +257,8 @@ public class Main extends Activity {
     }
 
     private String readerPrompt() {
-        if (readerName != null) return "Choose a cartridge action.";
-        if (getPreferences(0).contains("lastDsGame"))
-            return "Play the last DS game from the library, or connect the SMS4 to read a cartridge.";
-        return "Connect the SMS4 to read a cartridge.";
+        return readerName == null && gbReaderName == null
+            ? "Connect a reader to use a cartridge. Games in your library can still be opened." : "";
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -215,25 +268,42 @@ public class Main extends Activity {
         state.putString("selectedBackup", selectedBackup);
         state.putString("exportTitle", exportTitle);
         state.putParcelable("pendingAzaharGame", pendingAzaharGame);
+        state.putParcelable("pendingRetroArchGame", pendingRetroArchGame);
+        state.putParcelable("pendingRetroArchSave", pendingRetroArchSave);
+        state.putString("pendingGbAction", pendingGbAction);
     }
 
     private void buildScreen() {
+        boolean wide = getResources().getConfiguration().screenWidthDp >= 600;
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(new TopographicBackground(getResources().getDisplayMetrics().density));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        top.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(24), dp(8), dp(24), dp(8));
+        root.addView(top);
+        TextView wordmark = label("CARTHOR", wide ? 30 : 34, 0xffffffff);
+        wordmark.setTypeface(android.graphics.Typeface.create("sans-serif-black", 0));
+        wordmark.setLetterSpacing(-0.05f);
+        top.addView(wordmark);
+        LinearLayout shortcuts = new LinearLayout(this);
+        shortcuts.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams navSize = new LinearLayout.LayoutParams(wide ? 0 : -1, -2, wide ? 1f : 0f);
+        if (wide) navSize.setMarginStart(dp(20));
+        top.addView(shortcuts, navSize);
+
         ScrollView scroll = new ScrollView(this);
         actionScroll = scroll;
         scroll.setFillViewport(true);
-        scroll.setBackground(new TopographicBackground(getResources().getDisplayMetrics().density));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(dp(24), dp(22), dp(24), dp(24));
+        page.setPadding(dp(24), 0, dp(24), dp(24));
         scroll.addView(page);
 
-        TextView wordmark = label("CARTHOR", 40, 0xffffffff);
-        wordmark.setTypeface(android.graphics.Typeface.create("sans-serif-black", 0));
-        wordmark.setLetterSpacing(-0.05f);
-        page.addView(wordmark);
-        TextView platform = mono("DS / 3DS", 0xffb8b8b8);
-        page.addView(platform);
-        section(page, "CARTRIDGE");
+        section(page, "READERS");
 
         LinearLayout dashboard = new LinearLayout(this);
         dashboard.setOrientation(LinearLayout.VERTICAL);
@@ -242,16 +312,19 @@ public class Main extends Activity {
         panel.setColor(0xff121212);
         panel.setStroke(dp(1), 0xff424242);
         dashboard.setBackground(panel);
-        cartridge = label("No game loaded", 25, 0xffffffff);
-        cartridge.setTypeface(android.graphics.Typeface.create("sans-serif-black", 0));
-        dashboard.addView(cartridge);
-        usbStatus = mono("SMS4 disconnected", 0xffb8b8b8);
-        usbStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        dashboard.addView(usbStatus);
-        slotStatus = mono("", 0xffb8b8b8);
-        slotStatus.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        slotStatus.setVisibility(android.view.View.GONE);
-        dashboard.addView(slotStatus);
+        LinearLayout readers = row(dashboard);
+        if (!wide) readers.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout dsReader = readerColumn(readers, wide, false);
+        LinearLayout gbReader = readerColumn(readers, wide, true);
+        usbStatus = readerLine(dsReader, "SMS4 disconnected", 14, 0xffffffff);
+        readerDivider(dsReader);
+        cartridge = readerLine(dsReader, "", 17, 0xffffffff);
+        slotStatus = readerLine(dsReader, "", 13, 0xffc8c8c8);
+        lastDsStatus = readerLine(dsReader, "", 13, 0xffc8c8c8);
+        gbStatus = readerLine(gbReader, "GBFlash disconnected", 14, 0xffffffff);
+        readerDivider(gbReader);
+        gbCartridge = readerLine(gbReader, "", 17, 0xffffffff);
+        lastGbStatus = readerLine(gbReader, "", 13, 0xffc8c8c8);
         transfer = new CarthorProgress(this);
         LinearLayout.LayoutParams meter = new LinearLayout.LayoutParams(-1, dp(8));
         meter.topMargin = dp(12);
@@ -260,38 +333,89 @@ public class Main extends Activity {
         idlePrompt = readerPrompt();
         status = label(idlePrompt, 14, 0xffc8c8c8);
         status.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        status.setPadding(0, dp(6), 0, 0);
+        status.setPadding(0, dp(8), 0, 0);
+        showReaderDetail(status, idlePrompt);
         dashboard.addView(status);
         page.addView(dashboard);
 
-        section(page, "DS");
+        TextView dsSection = section(page, "DS");
         LinearLayout play = row(page);
         button(play, "Play DS cartridge", R.drawable.ic_play, true, () -> prepareDsSession(true));
         button(play, "Open DS game", R.drawable.ic_play, false, () -> startActivityForResult(document(), 1));
         LinearLayout games = row(page);
         button(games, "Back up DS game + save", R.drawable.ic_cartridge_ds, false, this::backupDsGameAndSave);
-        button(games, "Back up DS dev cart", R.drawable.ic_cartridge_ds, false, this::backupUncataloguedDsGame);
+        button(games, "Back up DS save", R.drawable.ic_save, false, this::readDsSave);
         LinearLayout saves = row(page);
-        button(saves, "Back up DS save", R.drawable.ic_save, false, this::readDsSave);
         button(saves, "Write DS save to cart", R.drawable.ic_restore, false, this::chooseDsRestore);
-        button(row(page), "Prepare melonDS save", R.drawable.ic_save, false, () -> prepareDsSession(false));
+        button(saves, "Prepare melonDS save", R.drawable.ic_save, false, () -> prepareDsSession(false));
+        button(row(page), "Back up DS dev cart", R.drawable.ic_cartridge_ds, false, this::backupUncataloguedDsGame);
 
         section(page, "3DS");
+        page.addView(label("Use the cartridge actions for raw backups. Prepare an Azahar save to use a supported backup in the emulator.", 13, 0xffc8c8c8));
         LinearLayout ctrSaves = row(page);
-        button(ctrSaves, "Back up 3DS save", R.drawable.ic_save, false, this::chooseCtrBackup);
+        button(ctrSaves, "Back up 3DS save", R.drawable.ic_cartridge_3ds, false, this::chooseCtrBackup);
         button(ctrSaves, "Write 3DS save to cart", R.drawable.ic_restore, false, this::chooseCtrRestore);
         LinearLayout azahar = row(page);
         button(azahar, "Prepare Azahar save", R.drawable.ic_save, false, this::chooseAzaharSave);
-        
         button(azahar, "Write Azahar save to cart", R.drawable.ic_restore, false, this::chooseAzaharWrite);
 
-        section(page, "STORAGE");
+        TextView gbSection = section(page, "GB / GBC / GBA");
+        LinearLayout gbPlay = row(page);
+        button(gbPlay, "Play GB cartridge", R.drawable.ic_play, true, () -> chooseGbAction("play"));
+        button(gbPlay, "Open last game backup", R.drawable.ic_library, false, this::openLastGbGame);
+        LinearLayout gbBackups = row(page);
+        button(gbBackups, "Back up game + save", R.drawable.ic_cartridge_gb, false, () -> chooseGbAction("game"));
+        button(gbBackups, "Back up save", R.drawable.ic_save, false, () -> chooseGbAction("save"));
+        button(row(page), "Write save to cart", R.drawable.ic_restore, false, () -> chooseGbAction("restore"));
+
+        TextView storageSection = section(page, "STORAGE & SETUP");
         LinearLayout storage = row(page);
-        export = button(storage, "Export save", R.drawable.ic_export, false, this::chooseSaveExport);
         button(storage, "Set up library", R.drawable.ic_library, false, this::chooseLibrary);
-        button(row(page), "Import 3DS boot ROM", R.drawable.ic_library, false, this::chooseCtrBootRom);
-        setContentView(scroll);
+        export = button(storage, "Export DS / 3DS save", R.drawable.ic_export, false, this::chooseSaveExport);
+        LinearLayout setup = row(page);
+        button(setup, "Set RetroArch save folder", R.drawable.ic_library, false, this::chooseRetroArchSaves);
+        button(setup, "Import 3DS boot ROM", R.drawable.ic_library, false, this::chooseCtrBootRom);
+        shortcut(shortcuts, "DS / 3DS", R.drawable.ic_cartridge_ds, dsSection);
+        shortcut(shortcuts, "GB / GBC / GBA", R.drawable.ic_cartridge_gb, gbSection);
+        shortcut(shortcuts, "Setup", R.drawable.ic_library, storageSection);
+        setContentView(root);
         updateControls();
+    }
+
+    private LinearLayout readerColumn(LinearLayout parent, boolean wide, boolean second) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(wide ? 0 : -1, -2, wide ? 1 : 0);
+        if (second && wide) size.setMarginStart(dp(16));
+        if (second && !wide) size.topMargin = dp(12);
+        parent.addView(column, size);
+        return column;
+    }
+
+    private void readerDivider(LinearLayout parent) {
+        android.view.View divider = new android.view.View(this);
+        divider.setBackgroundColor(0xff424242);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, dp(1));
+        size.topMargin = dp(6);
+        size.bottomMargin = dp(6);
+        parent.addView(divider, size);
+    }
+
+    private TextView readerLine(LinearLayout parent, String text, int size, int color) {
+        TextView line = label(text, size, color);
+        line.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        showReaderDetail(line, text);
+        parent.addView(line);
+        return line;
+    }
+
+    private void shortcut(LinearLayout row, String title, int icon, TextView target) {
+        Button link = button(row, title, icon, false, () -> actionScroll.smoothScrollTo(0, target.getTop()));
+        LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) link.getLayoutParams();
+        size.topMargin = 0;
+        link.setLayoutParams(size);
+        link.setTag("section-shortcut");
+        link.setContentDescription("Jump to " + title);
     }
 
     private int dp(int value) {
@@ -313,10 +437,11 @@ public class Main extends Activity {
         return view;
     }
 
-    private void section(LinearLayout page, String title) {
+    private TextView section(LinearLayout page, String title) {
         TextView header = mono(title, 0xffb8b8b8);
         header.setPadding(0, dp(18), 0, dp(7));
         page.addView(header);
+        return header;
     }
 
     private LinearLayout row(LinearLayout column) {
@@ -365,7 +490,7 @@ public class Main extends Activity {
     }
 
     private void chooseLibrary() {
-        report("Choose or create the CARTHOR folder in Documents.");
+        report("Choose Documents to create the CARTHOR library there, or select an existing CARTHOR folder.");
         chooseLibrary(SET_UP_LIBRARY);
     }
 
@@ -573,6 +698,7 @@ public class Main extends Activity {
         else {
             getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             transfer.setVisibility(android.view.View.GONE);
+            scheduleGbProbe(0);
         }
         updateControls();
     }
@@ -581,7 +707,7 @@ public class Main extends Activity {
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
             transfer.setVisibility(android.view.View.GONE);
-            status.setText(message);
+            showReaderDetail(status, message);
         });
     }
 
@@ -591,7 +717,7 @@ public class Main extends Activity {
             transfer.setProgress(current * transfer.getMax() / total);
             transfer.setVisibility(android.view.View.VISIBLE);
             transfer.invalidate();
-            status.setText(message);
+            showReaderDetail(status, message);
         });
     }
 
@@ -601,7 +727,7 @@ public class Main extends Activity {
         if (detail == null || detail.trim().isEmpty()) detail = "Try the action again.";
         if (error instanceof SecurityException)
             detail = "Android denied access. Select the file again or reconnect the reader and grant access.";
-        status.setText(detail);
+        showReaderDetail(status, detail);
         new AlertDialog.Builder(this).setTitle(title).setMessage(detail)
             .setPositiveButton("OK", null).show();
     }
@@ -631,34 +757,36 @@ public class Main extends Activity {
                 if (!action.equals(intent.getAction()) || usbPermissionResult != this) return;
                 clearUsbPermissionRequest();
                 setBusy(false);
-                UsbDevice current = usb.attachedReader();
+                boolean gameBoy = GbFlashUsb.supports(device);
+                UsbDevice current = gameBoy ? attachedGbFlash() : usb.attachedReader();
                 if (device.equals(current) && usb.hasPermission(current)) {
-                    if (failureTitle == null) status.setText(idlePrompt = readerPrompt());
+                    if (failureTitle == null) showReaderDetail(status, idlePrompt = readerPrompt());
                     granted.run();
                     return;
                 }
                 if (failureTitle == null) {
-                    status.setText(idlePrompt = readerPrompt());
+                    showReaderDetail(status, idlePrompt = readerPrompt());
                     scheduleProbe(0);
                     return;
                 }
                 showFailure(failureTitle, new IOException(device.equals(current)
                     ? "USB access was denied. Tap the action again to allow access."
-                    : "The SMS4 was removed or changed. Connect it and try again."));
+                    : (gameBoy ? "The GBFlash" : "The SMS4") + " was removed or changed. Connect it and try again."));
             }
         };
         IntentFilter filter = new IntentFilter(action);
         setBusy(true);
-        status.setText("Waiting for Android to grant USB access.");
+        showReaderDetail(status, "Waiting for Android to grant USB access.");
         try {
             if (android.os.Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
             else registerReceiver(receiver, filter);
             usbPermissionResult = receiver;
+            usbPermissionDevice = device;
             usbPermissionTimeout = () -> {
                 clearUsbPermissionRequest();
                 setBusy(false);
                 if (failureTitle == null) {
-                    status.setText(idlePrompt = readerPrompt());
+                    showReaderDetail(status, idlePrompt = readerPrompt());
                     return;
                 }
                 showFailure(failureTitle, new IOException("The USB permission request timed out. Try again."));
@@ -668,7 +796,7 @@ public class Main extends Activity {
         } catch (RuntimeException e) {
             clearUsbPermissionRequest();
             setBusy(false);
-            if (failureTitle == null) status.setText(idlePrompt = readerPrompt());
+            if (failureTitle == null) showReaderDetail(status, idlePrompt = readerPrompt());
             else showFailure(failureTitle, e);
         }
     }
@@ -680,7 +808,221 @@ public class Main extends Activity {
         return device;
     }
 
+    private UsbDevice attachedGbFlash() {
+        UsbManager manager = (UsbManager) getSystemService(USB_SERVICE);
+        for (UsbDevice device : manager.getDeviceList().values())
+            if (GbFlashUsb.supports(device)) return device;
+        return null;
+    }
+
+    private void chooseGbAction(String action) {
+        if (busy) return;
+        if (attachedGbFlash() == null) {
+            showFailure("GBFlash unavailable", new IOException(CONNECT_GBFLASH));
+            return;
+        }
+        String libraryTree = getPreferences(0).getString("library", null);
+        if (libraryTree == null || !hasLibraryGrant(Uri.parse(libraryTree))) {
+            new AlertDialog.Builder(this).setTitle("Set up the CARTHOR library")
+                .setMessage("Choose Documents to create the library there, or select an existing CARTHOR folder.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Choose folder", (dialog, which) -> {
+                    pendingGbAction = action;
+                    chooseLibrary(SET_UP_LIBRARY_AND_GBFLASH);
+                }).show();
+            return;
+        }
+        if ("restore".equals(action)) {
+            Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+            Uri folder = retroArchSaveFolder();
+            if (folder != null) picker.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, folder);
+            startActivityForResult(picker, CHOOSE_GB_SAVE);
+        } else {
+            runGbAction(action, null, null);
+        }
+    }
+
+    private void scheduleGbProbe(long delay) {
+        ui.removeCallbacks(gbProbe);
+        if (resumed && !busy && gbReaderName != null) ui.postDelayed(gbProbe, delay);
+    }
+
+    private void probeGbFlash() {
+        UsbDevice device = attachedGbFlash();
+        if (!resumed || busy || gbProbeRunning || device == null) return;
+        if (!usb.hasPermission(device)) {
+            showReaderDetail(gbCartridge, "Allow USB access to identify the cartridge.");
+            if (!automaticGbPermissionRequested) {
+                automaticGbPermissionRequested = true;
+                requestReaderPermission(device, null, () -> scheduleGbProbe(0));
+            }
+            return;
+        }
+        gbProbeRunning = true;
+        new Thread(() -> {
+            String label;
+            UsbManager manager = (UsbManager) getSystemService(USB_SERVICE);
+            synchronized (gbFlashLock) {
+                try (GbFlashUsb serial = new GbFlashUsb(manager, device);
+                        GbFlashProtocol reader = new GbFlashProtocol(serial)) {
+                    GbFlashProtocol.Bus bus = reader.configureForCartridge(null, false);
+                    byte[] header = reader.header();
+                    reader.requireSameHeader(header);
+                    GbFlashCartridge.Catalog catalog = bus == GbFlashProtocol.Bus.GBA
+                        ? GbFlashOperations.gbaCatalog(this) : id -> null;
+                    GbFlashCartridge card = GbFlashCartridge.identify(bus, header, catalog);
+                    label = card.family + " cartridge · " + card.title;
+                } catch (IOException | RuntimeException e) {
+                    label = null;
+                }
+            }
+            String current = label;
+            runOnUiThread(() -> {
+                gbProbeRunning = false;
+                if (isFinishing() || isDestroyed()) return;
+                if (resumed && device.equals(attachedGbFlash()) && !busy) {
+                    if (current != null) {
+                        gbProbeMisses = 0;
+                        showReaderDetail(gbCartridge, current);
+                    } else if (gbProbeMisses < 2 && ++gbProbeMisses == 2) {
+                        showReaderDetail(gbCartridge, "No cartridge identified. Insert or reseat it.");
+                    }
+                }
+                scheduleGbProbe(gbProbeMisses == 1 ? GB_PROBE_RETRY_MS : GB_PROBE_INTERVAL_MS);
+            });
+        }, "CARTHOR GBFlash detection").start();
+    }
+
+    private void openLastGbGame() {
+        if (busy) return;
+        String game = getPreferences(0).getString("lastGbFlashGame", null);
+        if (game == null) {
+            showFailure("No backup yet", new IOException("Connect the GBFlash and choose Back up game + save under GB / GBC / GBA."));
+            return;
+        }
+        Uri image = Uri.parse(game);
+        String save = getPreferences(0).getString("lastGbFlashSave", null);
+        String previousStatus = status.getText().toString();
+        task("Verifying the last game backup…", "Could not open the backup",
+            () -> GbFlashOperations.verifyArchivedGame(this, image), () -> {
+                report(previousStatus);
+                openGbGame(image, save == null ? null : Uri.parse(save));
+            });
+    }
+
+    private void openGbGame(Uri game, Uri workingSave) {
+        if (isFinishing() || isDestroyed()) return;
+        android.content.pm.ApplicationInfo retroArch = GbRetroArch.installed(this);
+        if (retroArch != null) {
+            Uri folder = retroArchSaveFolder();
+            if (workingSave != null && folder == null) {
+                new AlertDialog.Builder(this).setTitle("Choose the RetroArch save folder")
+                    .setMessage("Choose the directory where RetroArch puts mGBA saves. If RetroArch sorts saves by core, choose its mGBA subfolder. CARTHOR copies the cartridge save on the first launch and keeps any existing RetroArch save.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Choose folder", (dialog, which) -> {
+                        pendingRetroArchGame = game;
+                        pendingRetroArchSave = workingSave;
+                        chooseRetroArchSaves();
+                    }).show();
+                return;
+            }
+            android.content.Intent[] play = new android.content.Intent[1];
+            String previousStatus = status.getText().toString();
+            task("Preparing the RetroArch game…", "Could not open the backup", () -> {
+                CarthorLibrary lib = library();
+                if (lib == null) throw new IOException("Set up the CARTHOR library first.");
+                play[0] = GbRetroArch.launch(this, retroArch, game);
+                if (workingSave != null) GbRetroArch.prepareSave(this, folder, workingSave, lib.displayName(game));
+            }, () -> {
+                report(previousStatus);
+                retryRetroArchLaunch = play[0];
+                retroArchLaunchTime = android.os.SystemClock.elapsedRealtime();
+                if (!startGbEmulator(play[0])) retryRetroArchLaunch = null;
+            });
+            return;
+        }
+        Intent play = new Intent(Intent.ACTION_VIEW).setDataAndType(game, "application/octet-stream")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startGbEmulator(play);
+    }
+
+    private boolean startGbEmulator(Intent play) {
+        try {
+            startActivity(play);
+            return true;
+        }
+        catch (ActivityNotFoundException e) {
+            showFailure("Open the game from your emulator", new IOException(
+                "No emulator accepts this file directly. Add its CARTHOR Games folder to your emulator and open it there."));
+        } catch (SecurityException e) { showFailure("Could not open the backup", e); }
+        return false;
+    }
+
+    private Uri retroArchSaveFolder() {
+        String saved = getPreferences(0).getString("gbRetroArchSaves", null);
+        if (saved == null) return null;
+        Uri tree = Uri.parse(saved);
+        return hasLibraryGrant(tree) ? tree : null;
+    }
+
+    private void chooseRetroArchSaves() {
+        if (busy) return;
+        Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        picker.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        Uri initial = retroArchSaveFolder();
+        if (initial == null) initial = android.provider.DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents", "primary:RetroArch/saves");
+        picker.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, initial);
+        startActivityForResult(picker, SET_UP_RETROARCH_SAVES);
+    }
+
+    private void runGbAction(String action, Uri source, String expectedIdentity) {
+        if (busy) return;
+        UsbDevice device = attachedGbFlash();
+        if (device == null) {
+            showFailure("GBFlash unavailable", new IOException(CONNECT_GBFLASH));
+            return;
+        }
+        GbFlashOperations.Result[] completed = new GbFlashOperations.Result[1];
+        String progressMessage = "confirm".equals(action) ? "Checking the selected save…" : "Reading the cartridge…";
+        Runnable launch = () -> task(progressMessage, "GBFlash operation stopped", () -> {
+            UsbManager manager = (UsbManager) getSystemService(USB_SERVICE);
+            CarthorLibrary storage = library();
+            if (storage == null) throw new IOException("Set up the CARTHOR library first.");
+            GbFlashOperations operations = new GbFlashOperations(this, storage,
+                (message, done, total) -> reportProgress(message, total > 0 ? (int) (100L * done / total) : 0, 100));
+            GbFlashOperations.Result result;
+            synchronized (gbFlashLock) {
+                try (GbFlashUsb serial = new GbFlashUsb(manager, device);
+                        GbFlashProtocol reader = new GbFlashProtocol(serial)) {
+                    result = operations.run(reader, action, null, source, expectedIdentity);
+                }
+            }
+            if (result.game != null) getPreferences(0).edit().putString("lastGbFlashGame", result.game.toString())
+                .putString("lastGbFlashTitle", result.title)
+                .putString("lastGbFlashSave", result.workingSave == null ? null : result.workingSave.toString()).apply();
+            if (!"confirm".equals(action)) report(result.message);
+            completed[0] = result;
+        }, () -> {
+            GbFlashOperations.Result result = completed[0];
+            if (result.game != null) refreshLibraryLabels();
+            if ("confirm".equals(action)) {
+                report(idlePrompt = readerPrompt());
+                new AlertDialog.Builder(this).setTitle("Write save to " + result.title + "?")
+                    .setMessage(result.message).setNegativeButton("Cancel", null)
+                    .setPositiveButton("Write and verify", (dialog, which) ->
+                        runGbAction("restore", source, result.identity)).show();
+            } else if ("play".equals(action) && result.game != null) {
+                openGbGame(result.game, result.workingSave);
+            }
+        });
+        if (usb.hasPermission(device)) launch.run();
+        else requestReaderPermission(device, "GBFlash USB access stopped", launch);
+    }
+
     private void clearUsbPermissionRequest() {
+        usbPermissionDevice = null;
         if (usbPermissionTimeout != null) {
             ui.removeCallbacks(usbPermissionTimeout);
             usbPermissionTimeout = null;
@@ -705,7 +1047,7 @@ public class Main extends Activity {
     private void task(String message, String failureTitle, Work work, Runnable onSuccess) {
         if (busy) return;
         setBusy(true);
-        status.setText(message);
+        showReaderDetail(status, message);
         new Thread(() -> {
             try { work.run(); }
             catch (Exception e) {
@@ -736,7 +1078,7 @@ public class Main extends Activity {
             String clean = title.replaceAll("[^\\p{L}\\p{N} -]", " ").trim().replaceAll(" +", " ");
             String name = (clean.isEmpty() ? "Card1" : clean.substring(0, Math.min(24, clean.length()))) + " (" + id + ")";
             File archive = SessionSave.keepCard1Backup(getFilesDir(), id, hash(backup.data), backup.data);
-            String detail = "Raw 3DS save verified in app storage. Tap Export save to choose where to save it.";
+            String detail = "Raw 3DS save verified in app storage. Tap Export DS / 3DS save to choose where to save it.";
             try {
                 CarthorLibrary lib = library();
                 if (lib != null) detail = "Verified raw cartridge save in CARTHOR/3DS/Saves\n" +
@@ -748,8 +1090,7 @@ public class Main extends Activity {
             runOnUiThread(() -> {
                 selectedBackup = archive.getName();
                 exportTitle = name;
-                if (readerName == null) cartridge.setText(displayTitle(name));
-                status.setText(message);
+                showReaderDetail(status, message);
                 updateControls();
             });
         });
@@ -815,7 +1156,10 @@ public class Main extends Activity {
                         usb.writeSavePacket(packet, data);
                     }
                     @Override public void waitForWrite() throws IOException {
-                        try { Thread.sleep(2000); }
+                        waitForWrite(2000);
+                    }
+                    @Override public void waitForWrite(int millis) throws IOException {
+                        try { Thread.sleep(millis); }
                         catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             throw new IOException("Save write interrupted. The original backup was kept.", e);
@@ -844,7 +1188,7 @@ public class Main extends Activity {
         try {
             save = readDsSessionSave();
         } catch (DsSaveReader.NandDetected e) {
-            backupNandSave(false, game, gameStatus);
+            backupNandSave(NandAction.BACKUP, game, gameStatus);
             return;
         }
         if (game != null) checkBackupCartridge(game, save.code, save.revision);
@@ -882,8 +1226,7 @@ public class Main extends Activity {
             selected = result;
             selectedBackup = archive;
             exportTitle = CarthorLibrary.title(result.code, result.title);
-            if (readerName == null) cartridge.setText(displayTitle(exportTitle));
-            status.setText(gameStatus + validated);
+            showReaderDetail(status, gameStatus + validated);
             updateControls();
         });
     }
@@ -893,7 +1236,10 @@ public class Main extends Activity {
             throw new IOException("The cartridge changed after the game backup. Reinsert the original cartridge.");
     }
 
-    private void backupNandSave(boolean launch, DsCatalog gameBackup, String gameStatus) throws IOException {
+    private enum NandAction { BACKUP, PREPARE, PLAY }
+
+    private void backupNandSave(NandAction action, DsCatalog gameBackup, String gameStatus) throws IOException {
+        boolean launch = action == NandAction.PLAY;
         File staged = File.createTempFile("ds-nand-", ".part", getFilesDir());
         try {
             DsNandBackup.Identity card;
@@ -911,7 +1257,6 @@ public class Main extends Activity {
             runOnUiThread(() -> {
                 selectedBackup = archive.getName();
                 exportTitle = title;
-                if (readerName == null) cartridge.setText(displayTitle(title));
                 updateControls();
             });
             String statusLine = "Verified NAND save in app storage. You can export it.";
@@ -941,10 +1286,11 @@ public class Main extends Activity {
             Uri game = launch ? verifiedCachedGame(lib, stem, card.code, card.revision) : null;
             boolean newGame = launch && game == null;
             if (newGame) game = dumpGameForSession(lib, stem, card.code, card.revision);
-            if (game == null && lib.findGame(stem) == null) return;
+            if (action == NandAction.BACKUP && lib.findGame(stem) == null) return;
             String baselineCode = saveBaselineCode(card.code, card.title, card.revision, stem);
             String digest = CarthorLibrary.fileHash(archive);
-            SessionSave.Result result = lib.prepareWorking(getPreferences(0), archive, stem, baselineCode, digest, launch);
+            SessionSave.Result result = lib.prepareWorking(getPreferences(0), archive, stem, baselineCode, digest,
+                action != NandAction.BACKUP);
             report(statusLine + "\n" + result.message);
             if (game != null) {
                 if (result.playable()) launchCachedGame(game, true);
@@ -1041,7 +1387,7 @@ public class Main extends Activity {
             String guidance = tree == null
                 ? "In the next screen, choose or create the CARTHOR folder in Documents and tap Use this folder."
                 : "Select your CARTHOR folder again and tap Use this folder to restore access.";
-            status.setText(guidance);
+            showReaderDetail(status, guidance);
             new AlertDialog.Builder(this).setTitle("Choose CARTHOR library").setMessage(guidance
                     + (launch ? " The cartridge backup and launch will continue after you select it."
                         : " Save preparation will continue after you select it."))
@@ -1063,8 +1409,7 @@ public class Main extends Activity {
             try {
                 live = readDsSessionSave();
             } catch (DsSaveReader.NandDetected e) {
-                if (!launch) throw e;
-                backupNandSave(true, null, "");
+                backupNandSave(launch ? NandAction.PLAY : NandAction.PREPARE, null, "");
                 return;
             }
             String title = CarthorLibrary.title(live.code, live.title);
@@ -1202,7 +1547,6 @@ public class Main extends Activity {
             if (live.restoreSize == 0) throw new IOException("Writing this DS save chip is unavailable.");
             runOnUiThread(() -> {
                 selected = live;
-                if (readerName == null) cartridge.setText(displayTitle(CarthorLibrary.title(live.code, live.title)));
             });
             report("Choose the save you want to write to this cartridge.");
         }, () -> {
@@ -1303,7 +1647,6 @@ public class Main extends Activity {
                             runOnUiThread(() -> {
                                 selectedBackup = backup.getName();
                                 exportTitle = title;
-                                if (readerName == null) cartridge.setText(displayTitle(title));
                             });
                             archivedFile[0] = lib.snapshot(backup, title);
                         } catch (java.security.NoSuchAlgorithmException impossible) {
@@ -1368,20 +1711,19 @@ public class Main extends Activity {
     private void writeCtrSave(byte[] replacement, String id, String game, CtrSaveBackup.SaveBinding binding) {
         readerTask("Checking the 3DS cartridge and backup.", "3DS save restore stopped", () -> {
             String title = game + " pre-restore";
-            String[] archived = {"in app storage. Tap Export save to save a copy."};
+            String[] archived = {"in app storage. Tap Export DS / 3DS save to save a copy."};
             boolean changed = CtrSaveBackup.restore(usb, replacement, binding, original -> {
                 File backup = SessionSave.keepCard1Backup(getFilesDir(), id, hash(original.data), original.data);
                 runOnUiThread(() -> {
                     selected = null;
                     selectedBackup = backup.getName();
                     exportTitle = title;
-                    if (readerName == null) cartridge.setText(displayTitle(game));
                 });
                 try {
                     CarthorLibrary lib = library();
                     if (lib != null) archived[0] = "in CARTHOR/3DS/Saves.\n" + lib.snapshot(lib.ctrSaves, backup, title);
                 } catch (IOException | SecurityException ignored) {
-                    // The verified private backup remains available through Export save.
+                    // The verified private backup remains available through Export DS / 3DS save.
                 }
             }, percent -> reportProgress("Restoring 3DS save · " + percent + "%", percent, 100));
             report(changed ? "3DS save restored and verified. Original kept " + archived[0]
@@ -1480,7 +1822,7 @@ public class Main extends Activity {
             String stem = filename.substring(0, filename.length() - 4);
             getPreferences(0).edit().putString("lastDsGame", stem).putBoolean("lastDsGameIsDev", true)
                 .putBoolean("lastDsGameHasSave", false).apply();
-            if (readerName == null) cartridge.setText(displayTitle(stem));
+            refreshLibraryLabels();
             openMelonDs(melonDsGameIntent(game));
         });
     }
@@ -1497,7 +1839,7 @@ public class Main extends Activity {
         String stem = name.substring(0, name.length() - 4);
         getPreferences(0).edit().putString("lastDsGame", stem)
             .putBoolean("lastDsGameHasSave", hasWorkingSave).remove("lastDsGameIsDev").apply();
-        if (readerName == null) cartridge.setText(displayTitle(stem));
+        refreshLibraryLabels();
     }
 
     private void launchCachedGame(Uri game, boolean hasWorkingSave) {
@@ -1574,7 +1916,10 @@ public class Main extends Activity {
         super.onActivityResult(request,result,intent);
         Uri file=result==RESULT_OK && intent!=null ? intent.getData() : null;
         boolean resumeDs = request == SET_UP_LIBRARY_AND_PLAY || request == SET_UP_LIBRARY_AND_PREPARE;
-        if ((request == SET_UP_LIBRARY || resumeDs || request == SET_UP_LIBRARY_AND_AZAHAR) && file != null)
+        boolean resumeGb = request == SET_UP_LIBRARY_AND_GBFLASH;
+        String gbAction = resumeGb ? pendingGbAction : null;
+        if (resumeGb) pendingGbAction = null;
+        if ((request == SET_UP_LIBRARY || resumeDs || resumeGb || request == SET_UP_LIBRARY_AND_AZAHAR) && file != null)
             task("Setting up CARTHOR folders.", "Library setup stopped", () -> {
             synchronized(Main.this){
                     getContentResolver().takePersistableUriPermission(file,intent.getFlags() &
@@ -1587,9 +1932,11 @@ public class Main extends Activity {
                     if(save.isFile())lib.publish(lib.saves,save,title+".sav",false);
                     getPreferences(0).edit().putString("library",file.toString())
                         .putString("gamesFolder",lib.games.toString()).putString("savesFolder",lib.saves.toString()).apply();
-                    report("Library ready. Add CARTHOR DS Library to your melonDS ROM folders.");
+                    report(resumeDs ? "Library ready. Add CARTHOR DS Library to your melonDS ROM folders."
+                        : "CARTHOR library ready.");
             }
         }, resumeDs ? () -> prepareDsSession(request == SET_UP_LIBRARY_AND_PLAY)
+            : gbAction != null ? () -> chooseGbAction(gbAction)
             : request == SET_UP_LIBRARY_AND_AZAHAR ? this::chooseAzaharSave : null);
         if (resumeDs && file == null) {
             String tree = getPreferences(0).getString("library", null);
@@ -1616,6 +1963,24 @@ public class Main extends Activity {
             });
         }
         if(request==IMPORT_CTR_RESTORE && file!=null)confirmCtrRestore(file);
+        if (request == CHOOSE_GB_SAVE && file != null) runGbAction("confirm", file, null);
+        if (request == SET_UP_RETROARCH_SAVES) {
+            Uri game = pendingRetroArchGame, save = pendingRetroArchSave;
+            pendingRetroArchGame = null;
+            pendingRetroArchSave = null;
+            if (file != null) {
+                try {
+                    int flags = intent.getFlags() & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                    getContentResolver().takePersistableUriPermission(file, flags);
+                    if (!hasLibraryGrant(file)) throw new IOException("Choose a RetroArch save folder with write access.");
+                    getPreferences(0).edit().putString("gbRetroArchSaves", file.toString()).apply();
+                    if (game != null) openGbGame(game, save);
+                    else report("RetroArch save folder ready.");
+                } catch (IOException | SecurityException e) {
+                    showFailure("RetroArch save folder setup stopped", e);
+                }
+            }
+        }
         if(request==PREPARE_AZAHAR && file!=null)prepareAzaharSave(file);
         if(request==IMPORT_BOOT_ROM && file!=null)importCtrBootRom(file);
         if (request == CHOOSE_AZAHAR_GAME_IMAGE && file != null) {

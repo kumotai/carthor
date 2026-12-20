@@ -15,6 +15,7 @@ final class CarthorLibrary {
     final Context context;
     final Uri tree;
     final Uri games, saves, ctrSaves;
+    private final Uri root;
 
     CarthorLibrary(Context context, Uri tree) throws IOException {
         this(context, tree, DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)));
@@ -31,13 +32,22 @@ final class CarthorLibrary {
             if(c==null || !c.moveToFirst())throw new IOException("Library location unavailable");
             selectedName=c.getString(0);
         }
-        Uri root="CARTHOR".equals(selectedName)?parent:folder(parent,"CARTHOR");
+        root="CARTHOR".equals(selectedName)?parent:folder(parent,"CARTHOR");
         Uri ds=folder(root,"DS");
         games=folder(ds,"Games");
         saves=folder(ds,"Saves");
         Uri three=folder(root,"3DS");
         folder(three,"Games");
         ctrSaves=folder(three,"Saves");
+    }
+    Uri gameBoyFolder(String family, boolean gameFiles) throws IOException {
+        if (!"GB".equals(family) && !"GBC".equals(family) && !"GBA".equals(family))
+            throw new IOException("Unsupported cartridge family.");
+        return folder(folder(root, family), gameFiles ? "Games" : "Saves");
+    }
+
+    Uri gameBoyFile(Uri folder, String name) throws IOException {
+        return child(folder, name, false);
     }
     private Uri child(Uri parent,String name,boolean directory)throws IOException{
         Uri list=DocumentsContract.buildChildDocumentsUriUsingTree(tree,DocumentsContract.getDocumentId(parent));
@@ -72,8 +82,9 @@ final class CarthorLibrary {
     }
 
     static String fileHash(File source) throws IOException {
-        try (InputStream in = new FileInputStream(source)) { return hex(digest(in, null)); }
+        try (InputStream in = new FileInputStream(source)) { return streamHash(in); }
     }
+    static String streamHash(InputStream source) throws IOException { return hex(digest(source, null)); }
     static File recoveryFile(Context context,Uri target){
         String identity=target.getAuthority()+"/"+DocumentsContract.getDocumentId(target);
         String key=UUID.nameUUIDFromBytes(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
@@ -198,6 +209,10 @@ final class CarthorLibrary {
     }
     Uri publish(Uri dir,File source,String name,boolean game)throws IOException{
         return publish(dir,source,name,game,null);
+    }
+
+    Uri publishVerifiedGameBoyImage(Uri dir, File source, String name, String sha256) throws IOException {
+        return publish(dir, source, name, false, sha256, "SHA-256");
     }
 
     void publishAzaharSave(File source, String name) throws IOException {

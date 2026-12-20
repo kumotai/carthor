@@ -2,6 +2,7 @@ package com.kouzex.thorsms4;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -81,6 +82,9 @@ final class DsNandBackup {
     // The SMS4's ROM-data-out transport is unverified. This method is exercised by the simulator.
     static void writeVerifiedBlockCandidate(WriteBus bus, String code, byte[] header, int offset,
             byte[] chipId, byte[] original, byte[] replacement) throws IOException {
+        if (header.length != PAGE ||
+                !code.equals(new String(header, 12, 4, StandardCharsets.US_ASCII)))
+            throw new IOException("The DS NAND cartridge header does not match this save.");
         int size = saveSize(code);
         int start = saveStart(code, header, size);
         int writable = "UXBP".equals(code) || "AXBJ".equals(code) ? size - WINDOW : size;
