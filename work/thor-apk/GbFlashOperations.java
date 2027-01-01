@@ -24,6 +24,21 @@ final class GbFlashOperations {
     private static final String VERIFIED_IMAGES = "verifiedGbFlashImages";
     private static JSONObject gbaProfiles;
     interface Progress { void update(String message, int done, int total); }
+    interface DumpDecision {
+        int chooseGbaSize(String title) throws IOException;
+        boolean keep(String title, String warning, String detail) throws IOException;
+    }
+
+    private static final class GameBackup {
+        final Uri file;
+        final String stem;
+        final boolean verified;
+        GameBackup(Uri file, String stem, boolean verified) {
+            this.file = file;
+            this.stem = stem;
+            this.verified = verified;
+        }
+    }
 
     static final class Result {
         final Uri game, workingSave;
@@ -40,12 +55,14 @@ final class GbFlashOperations {
     private final Context context;
     private final CarthorLibrary storage;
     private final Progress progress;
+    private final DumpDecision decision;
     private final SharedPreferences verifiedImages;
 
-    GbFlashOperations(Context context, CarthorLibrary storage, Progress progress) {
+    GbFlashOperations(Context context, CarthorLibrary storage, Progress progress, DumpDecision decision) {
         this.context = context;
         this.storage = storage;
         this.progress = progress;
+        this.decision = decision;
         this.verifiedImages = context.getSharedPreferences(VERIFIED_IMAGES, Context.MODE_PRIVATE);
     }
 
@@ -95,42 +112,95 @@ final class GbFlashOperations {
         }
 
         boolean gameRequested = !"save".equals(action);
-        Uri game = gameRequested ? backupGame(reader, cart, games) : null;
-        Uri currentSave = storage.gameBoyFile(games, stem + ".sav");
+        GameBackup game = gameRequested ? backupGame(reader, cart, header, games) : null;
+        if (gameRequested && game == null) return null;
+        String workingStem = gameRequested ? game.stem : stem;
+        Uri currentSave = storage.gameBoyFile(games, workingStem + ".sav");
+        String gameStatus = !gameRequested ? "" : (game.verified ? "\nVerified game in "
+            : "\nUnverified game dump in ") + cart.family + "/Games.";
         boolean takeSave = !("play".equals(action) && currentSave != null)
             && (cart.saveBytes > 0 || !gameRequested);
         if (takeSave) {
-            byte[] bytes = verifiedSave(reader, cart);
-            String name = snapshot(saves, stem, bytes);
-            if (gameRequested && currentSave == null) currentSave = publish(games, stem + ".sav", bytes);
-            String gameStatus = gameRequested ? "\nVerified game in " + cart.family + "/Games." : "";
-            return new Result(game, currentSave, cart.title, cart.identity,
-                cart.title + gameStatus + "\nVerified save in " + cart.family + "/Saves/" + name);
+            try {
+                if (game != null && !game.verified) {
+                    reader.configure(cart.bus);
+                    reader.requireSameHeader(header);
+                }
+                byte[] bytes = verifiedSave(reader, cart);
+                if (game != null && !game.verified) reader.requireSameHeader(header);
+                String name = snapshot(saves, stem, bytes);
+                if (gameRequested && currentSave == null) currentSave = publish(games, workingStem + ".sav", bytes);
+                return new Result(game == null ? null : game.file, currentSave, cart.title, cart.identity,
+                    cart.title + gameStatus + "\nVerified save in " + cart.family + "/Saves/" + name);
+            } catch (IOException | SecurityException failure) {
+                if (game == null || game.verified) throw failure;
+                return new Result(game.file, currentSave, cart.title, cart.identity,
+                    cart.title + gameStatus + "\nCould not copy the cartridge save. " + failure.getMessage());
+            }
         }
-        String saveStatus = "game".equals(action) ? "\nNo save memory was identified." : "";
-        return new Result(game, currentSave, cart.title, cart.identity,
-            cart.title + "\nVerified game in " + cart.family + "/Games." + saveStatus);
+        String saveStatus = cart.bus == GbFlashProtocol.Bus.GBA && cart.gba == null
+            ? "\nThis cart's save hardware is unknown. RetroArch can create its own save."
+            : "game".equals(action) ? "\nNo save memory was identified." : "";
+        return new Result(game == null ? null : game.file, currentSave, cart.title, cart.identity,
+            cart.title + gameStatus + saveStatus);
     }
 
-    private Uri backupGame(GbFlashProtocol reader, GbFlashCartridge cart, Uri directory) throws Exception {
-        String filename = cart.stem() + cart.extension();
-        Uri existing = storage.gameBoyFile(directory, filename);
-        if (existing != null) {
-            verifyExistingGame(reader, cart, existing);
-            return existing;
+    private GameBackup backupGame(GbFlashProtocol reader, GbFlashCartridge cart, byte[] header, Uri directory)
+            throws Exception {
+        boolean uncataloguedGba = cart.bus == GbFlashProtocol.Bus.GBA && cart.gba == null;
+        if (!uncataloguedGba) {
+            Uri existing = storage.gameBoyFile(directory, cart.stem() + cart.extension());
+            if (existing != null) {
+                verifyExistingGame(reader, cart, existing);
+                return new GameBackup(existing, cart.stem(), true);
+            }
+        }
+        String acceptedKey = "acceptedDump/" + directory + "/" + cart.identity;
+        String acceptedStem = verifiedImages.getString(acceptedKey, null);
+        if (acceptedStem != null) {
+            Uri accepted = storage.gameBoyFile(directory, acceptedStem + cart.extension());
+            if (accepted != null) {
+                verifyArchivedGame(context, accepted);
+                return new GameBackup(accepted, acceptedStem, false);
+            }
+        }
+        if (uncataloguedGba) {
+            reader.powerDown();
+            int size = decision.chooseGbaSize(cart.title);
+            if (size == 0) return null;
+            cart = cart.withUncataloguedGbaSize(size);
+            reader.configure(cart.bus);
+            reader.requireSameHeader(header);
         }
         File staged = File.createTempFile("gbflash-game-", ".part", context.getCacheDir());
         try {
             MessageDigest first = MessageDigest.getInstance("SHA-256");
+            boolean checksumMatches;
             try (OutputStream out = new FileOutputStream(staged)) {
-                cart.backupGame(reader, new DigestOutputStream(progressStream(out, "Backing up " + cart.title, cart.romBytes), first));
+                checksumMatches = cart.readGame(reader, new DigestOutputStream(
+                    progressStream(out, "Backing up " + cart.title, cart.romBytes), first));
             }
+            if (staged.length() != cart.romBytes) throw new IOException("The GBFlash game read was incomplete.");
             String digest = CarthorLibrary.hex(first.digest());
-            if (cart.bus == GbFlashProtocol.Bus.GB && !digest.equals(hashInsertedGame(reader, cart)))
-                throw new IOException("GB/GBC cartridge reads did not match.");
-            Uri published = storage.publishVerifiedGameBoyImage(directory, staged, filename, digest);
-            verifiedImages.edit().putString(imageKey(cart, published), digest).apply();
-            return published;
+            boolean compareReads = cart.bus == GbFlashProtocol.Bus.GB || uncataloguedGba;
+            boolean readsMatch = !compareReads || digest.equals(hashInsertedGame(reader, cart));
+            if (cart.gba != null && cart.gba.bankedGba) reader.configure(cart.bus);
+            reader.requireSameHeader(header);
+            if (!checksumMatches || !readsMatch) {
+                reader.powerDown();
+                String warning = checksumMatches ? cart.family + " game reads differ" : "GBA game catalog mismatch";
+                String detail = checksumMatches ? "Two complete reads returned different bytes. Continuing keeps the first read."
+                    : "The completed dump differs from CARTHOR’s GBA catalog. This could be a cartridge variant or a read error.";
+                if (!decision.keep(cart.title, warning, detail)) return null;
+            }
+            boolean verified = !uncataloguedGba && checksumMatches && readsMatch;
+            String stem = cart.stem();
+            if (!verified) stem += " [Unverified " + digest.substring(0, 12) + "]";
+            Uri published = storage.publishVerifiedGameBoyImage(directory, staged, stem + cart.extension(), digest);
+            SharedPreferences.Editor receipt = verifiedImages.edit().putString(imageKey(cart, published), digest);
+            if (!verified) receipt.putString(acceptedKey, stem);
+            receipt.apply();
+            return new GameBackup(published, stem, verified);
         } finally { Files.deleteIfExists(staged.toPath()); }
     }
 
@@ -172,7 +242,7 @@ final class GbFlashOperations {
         GbFlashCartridge second = GbFlashCartridge.identify(cart.bus, reader.header(), id -> null);
         if (!cart.identity.equals(second.identity))
             throw new IOException("The cartridge changed during verification.");
-        cart.backupGame(reader, new DigestOutputStream(progressStream(discard, "Verifying " + cart.title, cart.romBytes), check));
+        cart.readGame(reader, new DigestOutputStream(progressStream(discard, "Verifying " + cart.title, cart.romBytes), check));
         return CarthorLibrary.hex(check.digest());
     }
 

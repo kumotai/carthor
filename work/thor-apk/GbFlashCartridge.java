@@ -132,21 +132,34 @@ final class GbFlashCartridge {
 
     String extension() { return "." + family.toLowerCase(Locale.ROOT); }
 
-    void backupGame(GbFlashProtocol reader, OutputStream output) throws IOException {
+    GbFlashCartridge withUncataloguedGbaSize(int size) throws IOException {
+        if (bus != GbFlashProtocol.Bus.GBA || gba != null || size < 256 * 1024 || size > 32 * 1024 * 1024
+                || Integer.bitCount(size) != 1)
+            throw new IOException("Choose a standard GBA ROM size from 256 KiB to 32 MiB.");
+        return new GbFlashCartridge(bus, family, title, code, header, size, 0, -1, mapper, mapperType, null);
+    }
+
+    /** Reads the entire ROM and reports whether it passes the catalog checksum, when available. */
+    boolean readGame(GbFlashProtocol reader, OutputStream output) throws IOException {
         if (romBytes <= 0) throw new IOException("The cartridge's game size could not be confirmed.");
         if (mapper == Mapper.UNSUPPORTED) throw new IOException(String.format("Unsupported GB/GBC mapper %02X.", mapperType));
         if (bus == GbFlashProtocol.Bus.GB && romBytes > gbRomLimit())
             throw new IOException("The game size reported by this cartridge exceeds its mapper's ROM capacity.");
         if (bus == GbFlashProtocol.Bus.GBA) {
+            if (gba == null) {
+                reader.readRom(0, romBytes, output);
+                return true;
+            }
             CRC32 crc = new CRC32();
             CheckedOutputStream checked = new CheckedOutputStream(output, crc);
             if (gba.bankedGba) reader.readGba3dRom(romBytes, checked);
             else reader.readRom(0, romBytes, checked);
-            if (crc.getValue() != gba.crc) throw new IOException("GBA game checksum did not match the cartridge catalog.");
+            return crc.getValue() == gba.crc;
         } else {
             if (mapper == Mapper.TAMA5) enableTama(reader);
             for (int bank = 0; bank < romBytes / ROM_BANK; bank++)
                 reader.readRom(selectRomBank(reader, bank), ROM_BANK, output);
+            return true;
         }
     }
 

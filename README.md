@@ -19,7 +19,7 @@ The Neo SMS4 USB Cartridge adapter can be found on aliexpress.
 
 With the library in Documents, game backups (`.nds`) go to `Documents/CARTHOR/DS/Games` and timestamped save backups (`.sav`) go to `Documents/CARTHOR/DS/Saves`. Use **Back up DS save** to copy just the save, or **Write DS save to cart** to transfer a compatible save back to a supported cartridge.
 
-The signed `CARTHOR-0.141.apk` release includes the application license and bundled third-party notices. The Readers panel shows each adapter’s connection status above a divider, with cartridge details and the last DS or GB game below.
+The signed release APK includes the application license and bundled third-party notices. The Readers panel shows each adapter’s connection status above a divider, with cartridge details and the last DS or GB game below.
 
 ## How to read GB, GBC, and GBA cartridges on an AYN Thor
 

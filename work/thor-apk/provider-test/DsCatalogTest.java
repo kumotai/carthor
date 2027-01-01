@@ -28,11 +28,12 @@ final class DsCatalogTest {
             DsCatalog jp=DsCatalog.verify(catalog,real,null);
             if(!jp.sha1.equals(GameCache.SHA1)||jp.size!=GameCache.SIZE)throw new AssertionError();
         }
-        byte[] first=new byte[512];
+        byte[] first=new byte[131072];
         System.arraycopy("TESTGAME    TSTE".getBytes("US-ASCII"),0,first,0,16);
-        byte[] second=Arrays.copyOf(first,1024);
+        byte[] second=Arrays.copyOf(first,262144);
+        second[20] = 1;
         second[30] = 1;
-        byte[] catalog=table("TSTE\t512\t"+hash(first)+"\nTSTE\t1024\t"+hash(second)+"\n");
+        byte[] catalog=table("TSTE\t"+first.length+"\t"+hash(first)+"\nTSTE\t"+second.length+"\t"+hash(second)+"\n");
         for(byte[] valid:new byte[][]{first,second}){
             ByteArrayOutputStream copy=new ByteArrayOutputStream();
             DsCatalog entry=DsCatalog.verify(new ByteArrayInputStream(catalog),new ByteArrayInputStream(valid),copy);
@@ -49,12 +50,14 @@ final class DsCatalogTest {
                 DsCatalog.hasRevision(new ByteArrayInputStream(second), "ABCD", 1) ||
                 DsCatalog.hasRevision(new ByteArrayInputStream(Arrays.copyOf(second, 30)), "TSTE", 1))
             throw new AssertionError("Stored game revision or backward-compatible name did not match");
-        reject(catalog,Arrays.copyOf(first,511));
-        reject(catalog,Arrays.copyOf(second,1025));
-        first[32]=42;reject(catalog,first);
-        first[12]=42;reject(catalog,first);
-        testRecovery(catalog, first, second);
+        reject(catalog,Arrays.copyOf(first,first.length - 1));
+        reject(catalog,Arrays.copyOf(second,second.length + 1));
+        byte[] invalid = second.clone();
+        invalid[32] = 42;
+        reject(catalog,invalid);
+        testRecovery(catalog, invalid, second);
         testFirstReadAndCartridgeSwap(catalog, second);
+        testCatalogMismatch(catalog, first, second);
         String[] serials = {"ALWU", "AE3E"};
         String[] hashes = {"66e4b98dfb37c03d57f44ec42b1ccb5601f7b7c7",
             "c5a18d11ea6e057c705cd74a9274b5ee23b70d1f"};
@@ -85,7 +88,7 @@ final class DsCatalogTest {
             if (!hash(valid).equals(replay(entries, "TSTE", damaged, damaged, true)))
                 throw new AssertionError("One-bit recovery failed");
             // Present a real CRC match with a different SHA-1 to test the final gate.
-            byte[] wrongSha = table("TSTE\t1024\t" + hash(invalid) + "\t"
+            byte[] wrongSha = table("TSTE\t" + valid.length + "\t" + hash(invalid) + "\t"
                 + Long.toHexString(crc.getValue()) + "\n");
             try {
                 replay(wrongSha, "TSTE", damaged, damaged, true);
@@ -111,9 +114,9 @@ final class DsCatalogTest {
         File staged = File.createTempFile("ds-check-", ".nds");
         Runnable unexpected = () -> { throw new AssertionError("Unexpected retry or recovery"); };
         try {
-            DsCatalog clean = DsCatalog.readVerified(staged, () -> new ByteArrayInputStream(entries),
+            DsCatalog clean = DsCatalog.readForBackup(staged, () -> new ByteArrayInputStream(entries),
                 (pages, sink) -> sink.accept("TSTE", new ByteArrayInputStream(valid)), unexpected, unexpected);
-            if (!clean.sha1.equals(hash(valid))) throw new AssertionError("First read did not verify");
+            if (!clean.catalogMatch || !clean.sha1.equals(hash(valid))) throw new AssertionError("First read did not verify");
 
             byte[] corrupt = valid.clone();
             corrupt[100] ^= 4;
@@ -123,7 +126,7 @@ final class DsCatalogTest {
             for (boolean changedCode : new boolean[]{true, false}) {
                 reads[0] = 0;
                 try {
-                    DsCatalog.readVerified(staged, () -> new ByteArrayInputStream(entries), (pages, sink) -> {
+                    DsCatalog.readForBackup(staged, () -> new ByteArrayInputStream(entries), (pages, sink) -> {
                         if (reads[0]++ == 0) sink.accept("TSTE", new ByteArrayInputStream(corrupt));
                         else sink.accept(changedCode ? "SWAP" : "TSTE", new ByteArrayInputStream(differentRevision));
                     }, () -> {}, unexpected);
@@ -138,13 +141,64 @@ final class DsCatalogTest {
         }
     }
 
+    private static void testCatalogMismatch(byte[] catalog, byte[] smaller, byte[] valid) throws Exception {
+        byte[] changed = valid.clone();
+        changed[100] = 42;
+        byte[] absent = changed.clone();
+        absent[12] = 'X';
+        byte[] smallCatalog = table("TSTE\t" + smaller.length + "\t" + hash(smaller) + "\n");
+        File staged = File.createTempFile("ds-mismatch-", ".part");
+        Runnable noRecovery = () -> { throw new AssertionError("Unexpected recovery"); };
+        try {
+            for (byte[] entries : new byte[][]{catalog, smallCatalog}) {
+                for (byte[] dump : new byte[][]{changed, absent}) {
+                    String code = dump == absent ? "XSTE" : "TSTE";
+                    int[] reads = {0};
+                    DsCatalog result = DsCatalog.readForBackup(staged, () -> new ByteArrayInputStream(entries),
+                        (pages, sink) -> {
+                            byte[] data = dump.clone();
+                            if (reads[0]++ == 0) data[101] = 7;
+                            sink.accept(code, new ByteArrayInputStream(data));
+                        }, () -> {}, noRecovery);
+                    if (reads[0] != 2 || result.catalogMatch || !result.code.equals(code) || result.revision != 1
+                            || result.size != dump.length || !hash(dump).equals(result.sha1)
+                            || !Arrays.equals(dump, Files.readAllBytes(staged.toPath())))
+                        throw new AssertionError("The complete retry was not retained as a catalog mismatch");
+                    reject(entries, dump);
+                }
+            }
+            for (int length : new int[]{changed.length - 1, changed.length + 1}) {
+                try {
+                    DsCatalog.readForBackup(staged, () -> new ByteArrayInputStream(catalog),
+                        (pages, sink) -> sink.accept("TSTE", new ByteArrayInputStream(Arrays.copyOf(changed, length))),
+                        () -> { throw new AssertionError("Unexpected retry after a failed read"); }, noRecovery);
+                    throw new AssertionError("An incorrect cartridge length was accepted");
+                } catch (IOException e) {
+                    if (!e.getMessage().contains("cartridge capacity")) throw e;
+                }
+            }
+            try {
+                DsCatalog.readForBackup(staged, () -> new ByteArrayInputStream(catalog), (pages, sink) -> {
+                    sink.accept("TSTE", new ByteArrayInputStream(changed));
+                    if (pages == 512) throw new IOException("USB reset failed");
+                }, () -> {}, noRecovery);
+                throw new AssertionError("A reader failure was accepted as a catalog mismatch");
+            } catch (IOException e) {
+                if (!"USB reset failed".equals(e.getMessage())) throw e;
+            }
+            System.out.println("Complete mismatches kept the retry bytes; incorrect lengths and reader failures were rejected.");
+        } finally {
+            staged.delete();
+        }
+    }
+
     private static String replay(byte[] entries, String code, File first, File second, boolean recovery) throws Exception {
         File staged = File.createTempFile("ds-recovery-", ".nds");
         int[] reads = {0};
         boolean[] retried = {false};
         boolean[] recovered = {false};
         try {
-            DsCatalog.readVerified(staged, () -> new ByteArrayInputStream(entries), (pages, sink) -> {
+            DsCatalog result = DsCatalog.readForBackup(staged, () -> new ByteArrayInputStream(entries), (pages, sink) -> {
                 int attempt = reads[0]++;
                 if (pages != (attempt == 0 ? 4096 : 512)) throw new AssertionError("Wrong retry size");
                 try (InputStream image = new FileInputStream(attempt == 0 ? first : second)) {
@@ -156,6 +210,8 @@ final class DsCatalogTest {
             });
             if (reads[0] != 2 || !retried[0] || recovered[0] != recovery)
                 throw new AssertionError("Incorrect recovery path");
+            if (!result.catalogMatch && !Arrays.equals(Files.readAllBytes(staged.toPath()), Files.readAllBytes(second.toPath())))
+                throw new AssertionError("A failed recovery modified the staged retry bytes");
             try (InputStream image = new FileInputStream(staged)) {
                 return DsCatalog.verify(new ByteArrayInputStream(entries), image, null).sha1;
             }

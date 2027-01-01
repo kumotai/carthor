@@ -34,6 +34,8 @@ public final class GbFlashSimulation {
         simulateGba(4, 65536);
         simulateGba(5, 131072);
         simulateGbaVideo();
+        simulateUncataloguedGba();
+        simulateDifferentGbReads();
         simulateDacsRead();
         rejectBadData();
         verifyVoltageGate();
@@ -245,12 +247,59 @@ public final class GbFlashSimulation {
             header[0xbc] ^= 1;
             expectFailure(() -> GbFlashCartridge.identify(GbFlashProtocol.Bus.GBA, header, ignored -> null));
             GbFlashCartridge unknown = GbFlashCartridge.identify(GbFlashProtocol.Bus.GBA, link.header(), ignored -> null);
-            expectFailure(() -> unknown.backupGame(link, new ByteArrayOutputStream()));
+            expectFailure(() -> unknown.readGame(link, new ByteArrayOutputStream()));
             GbFlashCartridge mismatch = GbFlashCartridge.identify(GbFlashProtocol.Bus.GBA, link.header(),
                 ignored -> new GbFlashCartridge.Profile("Test", image.length, 0, 0, 0, false));
-            expectFailure(() -> mismatch.backupGame(link, new ByteArrayOutputStream()));
+            ByteArrayOutputStream staged = new ByteArrayOutputStream();
+            check(!mismatch.readGame(link, staged), "catalog mismatch flagged after a complete game read");
+            check(Arrays.equals(staged.toByteArray(), image), "mismatched GBA bytes available for the user's decision");
             firmware.shortReply = true;
-            expectFailure(link::header);
+            expectFailure(() -> mismatch.readGame(link, new ByteArrayOutputStream()));
+        }
+    }
+
+    private static void simulateUncataloguedGba() throws Exception {
+        byte[] image = Arrays.copyOf(gbaImage(), 512 * 1024);
+        image[image.length - 1] = 42;
+        Fake firmware = new Fake(image, 0, 0, 0, true);
+        try (GbFlashProtocol link = new GbFlashProtocol(firmware)) {
+            link.configure(GbFlashProtocol.Bus.GBA);
+            byte[] header = link.header();
+            GbFlashCartridge unknown = GbFlashCartridge.identify(GbFlashProtocol.Bus.GBA, header, ignored -> null);
+            link.powerDown();
+            check(!firmware.power, "slot powers off for the dump decision");
+            expectFailure(() -> unknown.withUncataloguedGbaSize(384 * 1024));
+            expectFailure(() -> unknown.withUncataloguedGbaSize(64 * 1024 * 1024));
+            check(unknown.withUncataloguedGbaSize(32 * 1024 * 1024).romBytes == 32 * 1024 * 1024,
+                "full-range option is available without a catalog entry");
+            GbFlashCartridge card = unknown.withUncataloguedGbaSize(image.length);
+            link.configure(GbFlashProtocol.Bus.GBA);
+            link.requireSameHeader(header);
+            check(Arrays.equals(image, dump(card, link)) && Arrays.equals(image, dump(card, link)),
+                "uncatalogued GBA backs up the chosen size on two reads");
+            expectFailure(() -> card.readSave(link));
+            expectFailure(card::checkWriteSupport);
+            image[0xbc] ^= 1;
+            expectFailure(() -> link.requireSameHeader(header));
+        }
+        check(firmware.highVoltageCommands == 0, "GBA fallback stays at 3.3 V");
+    }
+
+    private static void simulateDifferentGbReads() throws Exception {
+        for (boolean color : new boolean[]{false, true}) {
+            byte[] image = gbImage(0, 0, 0, color);
+            Fake firmware = new Fake(image, 0, 0, 0, false);
+            try (GbFlashProtocol link = new GbFlashProtocol(firmware)) {
+                link.configure(GbFlashProtocol.Bus.GB);
+                byte[] header = link.header();
+                GbFlashCartridge card = GbFlashCartridge.identify(GbFlashProtocol.Bus.GB, header, ignored -> null);
+                byte[] first = dump(card, link);
+                image[image.length - 1] ^= 1;
+                byte[] second = dump(card, link);
+                link.requireSameHeader(header);
+                check(first.length == second.length && !Arrays.equals(first, second),
+                    "two complete " + card.family + " reads can differ with an unchanged header");
+            }
         }
     }
 
@@ -283,7 +332,7 @@ public final class GbFlashSimulation {
 
     private static byte[] dump(GbFlashCartridge cart, GbFlashProtocol link) throws IOException {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-        cart.backupGame(link, bytes);
+        if (!cart.readGame(link, bytes)) throw new IOException("GBA checksum did not match.");
         return bytes.toByteArray();
     }
 

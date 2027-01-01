@@ -23,6 +23,7 @@ public class Main extends Activity {
     private boolean pendingDesmumeExport;
     private boolean busy;
     private AlertDialog ctrBackupDialog;
+    private AlertDialog dumpWarningDialog;
     private static final String CONNECT_SMS4 = "Connect the SMS4 to the Thor and try again.";
     private static final String CONNECT_GBFLASH = "Connect the GeekSimon GBFlash reader to the Thor.";
     private static final long GB_PROBE_INTERVAL_MS = 1200;
@@ -991,13 +992,27 @@ public class Main extends Activity {
             CarthorLibrary storage = library();
             if (storage == null) throw new IOException("Set up the CARTHOR library first.");
             GbFlashOperations operations = new GbFlashOperations(this, storage,
-                (message, done, total) -> reportProgress(message, total > 0 ? (int) (100L * done / total) : 0, 100));
+                (message, done, total) -> reportProgress(message, total > 0 ? (int) (100L * done / total) : 0, 100),
+                new GbFlashOperations.DumpDecision() {
+                    @Override public int chooseGbaSize(String title) throws IOException {
+                        return chooseUncataloguedGbaSize(title);
+                    }
+
+                    @Override public boolean keep(String title, String warning, String detail) throws IOException {
+                        return awaitDumpDecision(warning, title + "\n\n" + detail
+                            + " The game may fail to boot or play correctly. Continue to keep this dump.", null) >= 0;
+                    }
+                });
             GbFlashOperations.Result result;
             synchronized (gbFlashLock) {
                 try (GbFlashUsb serial = new GbFlashUsb(manager, device);
                         GbFlashProtocol reader = new GbFlashProtocol(serial)) {
                     result = operations.run(reader, action, null, source, expectedIdentity);
                 }
+            }
+            if (result == null) {
+                report("Game backup cancelled.");
+                return;
             }
             if (result.game != null) getPreferences(0).edit().putString("lastGbFlashGame", result.game.toString())
                 .putString("lastGbFlashTitle", result.title)
@@ -1006,6 +1021,7 @@ public class Main extends Activity {
             completed[0] = result;
         }, () -> {
             GbFlashOperations.Result result = completed[0];
+            if (result == null) return;
             if (result.game != null) refreshLibraryLabels();
             if ("confirm".equals(action)) {
                 report(idlePrompt = readerPrompt());
@@ -1035,6 +1051,7 @@ public class Main extends Activity {
 
     @Override protected void onDestroy() {
         if (ctrBackupDialog != null) ctrBackupDialog.dismiss();
+        if (dumpWarningDialog != null) dumpWarningDialog.dismiss();
         unregisterReceiver(usbConnection);
         clearUsbPermissionRequest();
         super.onDestroy();
@@ -1206,7 +1223,7 @@ public class Main extends Activity {
                     detail += "\n" + save.data.length + " bytes verified · " + file;
                     if (game == null) {
                         try {
-                            String stem = lib.workingTitle(save.code, save.title, save.revision);
+                            String stem = dsSessionStem(lib, save.code, save.title, save.revision);
                             lib.prepareWorking(getPreferences(0), backup, stem,
                                 saveBaselineCode(save.code, save.title, save.revision, stem), digest, false);
                         } catch (IOException ex) {
@@ -1282,10 +1299,13 @@ public class Main extends Activity {
                 if (launch) throw new IOException("The NAND backup was kept. No matching melonDS NAND save profile.");
                 return;
             }
-            String stem = lib.workingTitle(card.code, card.title, card.revision);
-            Uri game = launch ? verifiedCachedGame(lib, stem, card.code, card.revision) : null;
-            boolean newGame = launch && game == null;
-            if (newGame) game = dumpGameForSession(lib, stem, card.code, card.revision);
+            String stem = dsSessionStem(lib, card.code, card.title, card.revision);
+            Uri game = launch ? cachedDsGameForPlay(lib, stem, card.code, card.revision) : null;
+            if (launch && game == null) {
+                stem = dumpGameForSession(lib, stem, card.code, card.revision);
+                if (stem == null) return;
+                game = EmulatorLibrary.gameUri(stem + ".nds");
+            }
             if (action == NandAction.BACKUP && lib.findGame(stem) == null) return;
             String baselineCode = saveBaselineCode(card.code, card.title, card.revision, stem);
             String digest = CarthorLibrary.fileHash(archive);
@@ -1304,9 +1324,17 @@ public class Main extends Activity {
         selectedBackup = null;
         readerTask("Reading the inserted DS game.", "DS game and save backup stopped", () -> {
             CarthorLibrary lib = library();
-            DsCatalog game = readVerifiedDsGame(lib, null, -1, null);
-            String gameStatus = lib != null ? "Verified game saved in CARTHOR/DS/Games.\n"
-                : "Verified game cached in the reader.\n";
+            DsCatalog game = readDsGame(lib, null, -1, null);
+            if (game == null) return;
+            String gameStatus;
+            if (!game.catalogMatch) {
+                String stem = CarthorLibrary.catalogMismatchStem(game.code, game.headerTitle, game.revision, game.sha1);
+                runOnUiThread(() -> rememberDsGame(EmulatorLibrary.gameUri(stem + ".nds"), false));
+                gameStatus = "Game saved in CARTHOR/DS/Games with a catalog mismatch.\n";
+            } else {
+                gameStatus = lib != null ? "Verified game saved in CARTHOR/DS/Games.\n"
+                    : "Verified game cached in the reader.\n";
+            }
             report(gameStatus + "Reading the cartridge save.");
             try {
                 backupDsSave(game, gameStatus);
@@ -1420,16 +1448,19 @@ public class Main extends Activity {
                 selectedBackup = backup.getName();
                 exportTitle = title;
             });
-            String stem = lib.workingTitle(live.code, live.title, live.revision);
-            Uri game = launch ? verifiedCachedGame(lib, stem, live.code, live.revision) : null;
+            String stem = dsSessionStem(lib, live.code, live.title, live.revision);
+            Uri game = launch ? cachedDsGameForPlay(lib, stem, live.code, live.revision) : null;
             boolean newGame = launch && game == null;
             if (newGame) {
-                game = dumpGameForSession(lib, stem, live.code, live.revision);
+                stem = dumpGameForSession(lib, stem, live.code, live.revision);
+                if (stem == null) return;
+                game = EmulatorLibrary.gameUri(stem + ".nds");
                 if (!live.matchesAfterGameRead(readDsSessionSave()))
                     throw new IOException("The cartridge or its save changed while backing up the game. Try again.");
             }
             if (game != null && backup != null && "VAAV".equals(live.code) && live.data.length == ArtAcademySave.SIZE) {
-                report("Art Academy game and cartridge save verified.");
+                report(acceptedDsDumpHash(stem) == null ? "Art Academy game and cartridge save verified."
+                    : "Art Academy cartridge save verified. The game has a catalog mismatch.");
                 showArtAcademyHandoff(game, stem);
                 return;
             }
@@ -1440,7 +1471,7 @@ public class Main extends Activity {
                     resolvePlaySaveConflict(lib, backup, stem, baselineCode, digest, result, game);
                 report(result.message);
                 if (!result.playable()) return;
-            } else report("Cartridge verified. This game has no save chip.");
+            } else report("This cartridge has no save chip.");
             if (game != null) launchCachedGame(game, live.data != null);
         });
     }
@@ -1495,7 +1526,8 @@ public class Main extends Activity {
         }
     }
 
-    private static String saveBaselineCode(String code, String title, int revision, String stem) {
+    private String saveBaselineCode(String code, String title, int revision, String stem) {
+        if (acceptedDsDumpHash(stem) != null) return stem;
         if (stem.equals(CarthorLibrary.title(code, title))) return code;
         return code + "-r" + revision;
     }
@@ -1732,10 +1764,30 @@ public class Main extends Activity {
     }
 
 
-    private Uri verifiedCachedGame(CarthorLibrary lib, String stem, String code, int revision) throws IOException {
+    private static String acceptedDsDumpKey(String code, int revision) {
+        return "acceptedDsDump/" + code + "/" + revision;
+    }
+
+    private String acceptedDsDumpHash(String stem) {
+        return getPreferences(0).getString("acceptedDsDumpHash/" + stem, null);
+    }
+
+    private String dsSessionStem(CarthorLibrary lib, String code, String title, int revision) throws IOException {
+        String stem = lib.workingTitle(code, title, revision);
+        if (lib.findGame(stem) != null) return stem;
+        String accepted = getPreferences(0).getString(acceptedDsDumpKey(code, revision), null);
+        return accepted != null && lib.findGame(accepted) != null ? accepted : stem;
+    }
+
+    private Uri cachedDsGameForPlay(CarthorLibrary lib, String stem, String code, int revision) throws IOException {
         if (lib != null) {
             Uri shared = lib.findGame(stem);
             if (shared == null) return null;
+            String acceptedHash = acceptedDsDumpHash(stem);
+            if (acceptedHash != null) {
+                lib.verifyAcceptedDsDump(shared, acceptedHash);
+                return EmulatorLibrary.gameUri(stem + ".nds");
+            }
             try (InputStream in = getContentResolver().openInputStream(shared);
                     InputStream catalog = getAssets().open("nds-checksums.bin")) {
                 if (in == null) throw new IOException("Cannot open game.");
@@ -1752,21 +1804,24 @@ public class Main extends Activity {
         return android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, GameCache.NAME);
     }
 
-    private Uri dumpGameForSession(CarthorLibrary lib, String stem, String code, int revision) throws IOException {
+    private String dumpGameForSession(CarthorLibrary lib, String stem, String code, int revision) throws IOException {
         if (lib == null) throw new IOException("Set up the CARTHOR library before playing a new cartridge.");
         report("This game is new to the library. Reading it from the cartridge.");
-        readVerifiedDsGame(lib, code, revision, stem);
-        if (lib.findGame(stem) == null) throw new IOException("Could not open the verified game in the CARTHOR library.");
-        return EmulatorLibrary.gameUri(stem + ".nds");
+        DsCatalog game = readDsGame(lib, code, revision, stem);
+        if (game == null) return null;
+        String saved = game.catalogMatch ? stem
+            : CarthorLibrary.catalogMismatchStem(game.code, game.headerTitle, game.revision, game.sha1);
+        if (lib.findGame(saved) == null) throw new IOException("Could not open the game in the CARTHOR library.");
+        return saved;
     }
 
-    private DsCatalog readVerifiedDsGame(CarthorLibrary lib, String code, int revision, String stem)
+    private DsCatalog readDsGame(CarthorLibrary lib, String code, int revision, String stem)
             throws IOException {
         byte[] table = readTable("nds-reference-table.bin");
         byte[] twlTable = readTable("twl-reference-table.bin");
         File staged = File.createTempFile("ds-read-", ".part", getCacheDir());
         try {
-            DsCatalog match = DsCatalog.readVerified(staged, () -> getAssets().open("nds-checksums.bin"),
+            DsCatalog match = DsCatalog.readForBackup(staged, () -> getAssets().open("nds-checksums.bin"),
                 (pageSize, check) -> DsCartridgeDump.run(usb, table, twlTable, pageSize,
                     (mib, total) -> reportProgress("Reading DS game · " + mib + "/" + total + " MiB", mib, total),
                     (inserted, image) -> {
@@ -1778,7 +1833,17 @@ public class Main extends Activity {
                     }),
                 () -> report("Checksum mismatch. Retrying the game read with smaller transfers."),
                 () -> report("Checking for a single-bit read error against the catalog."));
-            if (lib != null) {
+            if (!match.catalogMatch) {
+                if (code != null) checkBackupCartridge(match, code, revision);
+                if (lib == null) throw new IOException("Set up the CARTHOR library to keep a game with a catalog mismatch.");
+                if (!confirmDsCatalogMismatch(match)) {
+                    report("Game dump discarded.");
+                    return null;
+                }
+                String saved = lib.publishDsCatalogMismatch(staged, match);
+                getPreferences(0).edit().putString(acceptedDsDumpKey(match.code, match.revision), saved)
+                    .putString("acceptedDsDumpHash/" + saved, match.sha1).apply();
+            } else if (lib != null) {
                 lib.publishVerifiedDsImage(staged, match, code, revision, stem);
             } else {
                 try (InputStream image = new BufferedInputStream(new FileInputStream(staged))) {
@@ -1788,6 +1853,67 @@ public class Main extends Activity {
             return match;
         } finally {
             staged.delete();
+        }
+    }
+
+    private boolean confirmDsCatalogMismatch(DsCatalog image) throws IOException {
+        String title = CarthorLibrary.title(image.code, image.headerTitle);
+        return awaitDumpDecision("DS game catalog mismatch", title + "\n\nThe completed dump differs from CARTHOR’s DS catalog. "
+            + "This could be a cartridge variant or a read error. The game may fail to boot or play correctly. "
+            + "Continue to keep this dump in your library.", null) >= 0;
+    }
+
+    private int chooseUncataloguedGbaSize(String title) throws IOException {
+        String[] labels = {"32 MiB (full standard range)", "16 MiB", "8 MiB", "4 MiB", "2 MiB", "1 MiB", "512 KiB", "256 KiB"};
+        int choice = awaitDumpDecision("GBA game missing from catalog", title + "\n\nCARTHOR can’t confirm the ROM size. "
+            + "Select the size if you know it, or read the full standard range. A full-range dump may include extra data "
+            + "after the game, and the result may fail to boot or play correctly.", labels);
+        return choice < 0 ? 0 : (32 * 1024 * 1024) >> choice;
+    }
+
+    private int awaitDumpDecision(String title, String message, String[] options) throws IOException {
+        report(title);
+        java.util.concurrent.CountDownLatch dismissed = new java.util.concurrent.CountDownLatch(1);
+        int[] accepted = {-1};
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                dismissed.countDown();
+                return;
+            }
+            AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(title);
+            Spinner size = options == null ? null : new Spinner(this);
+            if (size == null) {
+                builder.setMessage(message);
+            } else {
+                LinearLayout content = new LinearLayout(this);
+                content.setOrientation(LinearLayout.VERTICAL);
+                int padding = (int) (24 * getResources().getDisplayMetrics().density);
+                content.setPadding(padding, padding / 2, padding, 0);
+                TextView description = new TextView(this);
+                description.setText(message);
+                content.addView(description);
+                ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, options);
+                adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                size.setAdapter(adapter);
+                size.setContentDescription("GBA ROM size");
+                content.addView(size);
+                builder.setView(content);
+            }
+            dumpWarningDialog = builder
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Continue anyway", (dialog, which) -> accepted[0] = size == null ? 0 : size.getSelectedItemPosition())
+                .setOnDismissListener(dialog -> {
+                    dumpWarningDialog = null;
+                    dismissed.countDown();
+                }).show();
+        });
+        try {
+            dismissed.await();
+            return accepted[0];
+        } catch (InterruptedException e) {
+            runOnUiThread(() -> { if (dumpWarningDialog != null) dumpWarningDialog.dismiss(); });
+            Thread.currentThread().interrupt();
+            throw new IOException("Game backup interrupted.", e);
         }
     }
 
@@ -1808,10 +1934,14 @@ public class Main extends Activity {
                     return;
                 }
             }
-            if (lib == null || lib.findGame(stem) == null)
+            Uri shared = lib == null ? null : lib.findGame(stem);
+            if (shared == null)
                 throw new IOException("The last game is no longer available in the CARTHOR library. "
                     + "Reconnect the SMS4 or use Open DS game to pick a copy.");
-            report("Game ready from the CARTHOR library.");
+            String acceptedHash = acceptedDsDumpHash(stem);
+            if (acceptedHash != null) lib.verifyAcceptedDsDump(shared, acceptedHash);
+            report(acceptedHash == null ? "Game ready from the CARTHOR library."
+                : "Game ready from the CARTHOR library with a catalog mismatch.");
             launchCachedGame(EmulatorLibrary.gameUri(stem + ".nds"), hasWorkingSave);
         });
     }

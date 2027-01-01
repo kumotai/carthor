@@ -304,9 +304,16 @@ final class GbFlashProtocol implements Closeable {
         }
     }
 
+    void powerDown() throws IOException {
+        if (powered && synchronizedLink) {
+            ackCommand(0xf3);
+            powered = false;
+        }
+    }
+
     @Override public void close() throws IOException {
         try {
-            if (powered && synchronizedLink) ackCommand(0xf3);
+            powerDown();
         } finally {
             transport.close();
         }

@@ -261,7 +261,7 @@ final class CarthorLibrary {
                 if(out==null)throw new IOException("Cannot write library file");
                 expected=digest(in,out,algorithm);
                 if(expectedHash!=null && !expectedHash.equals(hex(expected)))
-                    throw new IOException("The staged game no longer matches its verified checksum.");
+                    throw new IOException("The staged game no longer matches its expected checksum.");
             }
             try(InputStream in=resolver.openInputStream(temp)){
                 if(!Arrays.equals(expected,digest(in,null,algorithm)))throw new IOException("Library copy failed verification");
@@ -361,6 +361,7 @@ final class CarthorLibrary {
 
     void publishVerifiedDsImage(File staged, DsCatalog match, String expectedCode, int expectedRevision,
             String expectedStem) throws IOException {
+        if (!match.catalogMatch) throw new IOException("The image does not match the DS catalog.");
         if (expectedCode != null && !expectedCode.equals(match.code))
             throw new IOException("Image belongs to another cartridge.");
         if (expectedRevision >= 0 && expectedRevision != match.revision)
@@ -371,6 +372,24 @@ final class CarthorLibrary {
         publish(games, staged, stem + ".nds", false, match.sha1);
         if (GameCache.SHA1.equals(match.sha1)) {
             try (InputStream in = new FileInputStream(staged)) { GameCache.importGame(context.getFilesDir(), in); }
+        }
+    }
+
+    static String catalogMismatchStem(String code, String header, int revision, String checksum) {
+        return DsCatalog.revisionTitle(title(code, header), revision)
+            + " [Catalog mismatch " + checksum.substring(0, 12) + "]";
+    }
+
+    String publishDsCatalogMismatch(File staged, DsCatalog image) throws IOException {
+        String stem = catalogMismatchStem(image.code, image.headerTitle, image.revision, image.sha1);
+        publish(games, staged, stem + ".nds", false, image.sha1);
+        return stem;
+    }
+
+    void verifyAcceptedDsDump(Uri game, String checksum) throws IOException {
+        try (InputStream in = resolver.openInputStream(game)) {
+            if (!checksum.equals(hex(digest(in, null, "SHA-1"))))
+                throw new IOException("The saved DS dump changed after you accepted it. Move it out of the library and read the cartridge again.");
         }
     }
 

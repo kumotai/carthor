@@ -1,3 +1,9 @@
+# CARTHOR 0.144 on the AYN Thor
+
+Installed the signed 0.144 APK and tested the Japanese DS cartridge TQAJ (header PKCH12J, revision 0) over SMS4. The retry completed and CARTHOR showed the catalog mismatch warning. After selecting Continue anyway, CARTHOR archived the 128 MiB image under DS/Games with Catalog mismatch in its filename. Its SHA-1 was 894233468a55596598dc5500ca69170df59e164e, matching earlier reads. The bundled catalog lists c59d2958ae5f4bdfb6cf0b8d613bc3ecc5435bd4.
+
+CARTHOR launched melonDS Beta 1.10.0 GH. The game reached the profile selection screen and responded to touch. Profile creation stopped at an in-game save-write error. melonDS logged unknown EEPROM save command 0A, and the 262,144-byte working save still matched the archived save. This run verified boot and touch input. Gameplay remains blocked at profile creation. The SMS4 test was read-only.
+
 # CARTHOR 0.134
 
 Back up DS Game + Save verifies and backs up the game and then archives the matching cartridge save. It leaves the working emulator save alone. Back up DS Save remains available. The host suite passed. The Thor UI test exercised both buttons with the SMS4 disconnected and verified the reconnect message and retry state. Physical combined backup is pending.
